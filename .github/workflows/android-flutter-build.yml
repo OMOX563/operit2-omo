@@ -255,6 +255,11 @@ jobs:
           echo "EMXX=$(pwd)/.ci-tools/emsdk/upstream/emscripten/em++" >> "$GITHUB_ENV"
           "$(pwd)/.ci-tools/emsdk/upstream/emscripten/em++" --version
 
+      # Fork 补丁：上游 2.0.0-preview.49 的环境检查要求 plugins/tools 里装好 corepack，
+      # 并用它解析出 plugins/packages/buildin/workflow 里 pin 的 pnpm 版本。
+      - name: Install plugin build tools
+        run: npm ci --prefix plugins/tools --no-audit --no-fund
+
       - name: Check build environment
         run: python3 tools/build_scripts/check_build_environment.py --products app --github-runner
 
