@@ -68,7 +68,12 @@ jobs:
             dbus-x11 \
             xvfb \
             openbox \
-            xcompmgr
+            xcompmgr \
+            nlohmann-json3-dev \
+            libspa-0.2-dev \
+            libpipewire-0.3-dev \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-pipewire
 
       # Fork 补丁：这两个 UI 自动化用例要自己拉起私有 X server，在 runner 上常失败
       # （Private X server did not start），且与 CLI 产物无关 → 只构建 CLI 时跳过。

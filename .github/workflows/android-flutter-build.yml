@@ -117,7 +117,12 @@ jobs:
             libwebkit2gtk-4.1-dev \
             gcc-aarch64-linux-gnu \
             libc6-dev-arm64-cross \
-            musl-tools
+            musl-tools \
+            nlohmann-json3-dev \
+            libspa-0.2-dev \
+            libpipewire-0.3-dev \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-pipewire
 
       # V8's bindings generation needs libclang 21.1+; the distro libclang is
       # older. prepare_android_v8.py looks under /usr/lib/llvm21/lib.
