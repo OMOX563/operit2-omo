@@ -116,23 +116,35 @@ def collect_notices(files: list[Path], destination: Path) -> None:
     destination.mkdir(exist_ok=True)
     owners: set[str] = set()
     for file in files:
+        # Fork 补丁：Ubuntu runner 上往往同时装了 rpm 二进制但没有 rpm 数据库，
+        # 上游先试 rpm 会直接抛 CalledProcessError 让打包失败。这里按「dpkg 优先、
+        # rpm 兜底、都失败就跳过」的顺序处理。
+        if shutil.which("dpkg-query"):
+            try:
+                owner = command(["dpkg-query", "-S", str(file)]).split(": ", 1)[0].split(":", 1)[0]
+            except subprocess.CalledProcessError:
+                owner = ""
+            if owner:
+                if owner in owners:
+                    continue
+                owners.add(owner)
+                copyright_file = Path("/usr/share/doc") / owner / "copyright"
+                if copyright_file.is_file():
+                    copy_library(copyright_file, destination / owner / "copyright")
+                continue
         if shutil.which("rpm"):
-            owner = command(["rpm", "-qf", "--qf", "%{NAME}", file])
+            try:
+                owner = command(["rpm", "-qf", "--qf", "%{NAME}", str(file)])
+                names = command(["rpm", "-ql", owner]).splitlines()
+            except subprocess.CalledProcessError:
+                continue
             if owner in owners:
                 continue
             owners.add(owner)
-            for name in command(["rpm", "-ql", owner]).splitlines():
+            for name in names:
                 source = Path(name)
                 if source.is_file() and source.is_relative_to("/usr/share/licenses"):
                     copy_library(source, destination / owner / source.name)
-        elif shutil.which("dpkg-query"):
-            owner = command(["dpkg-query", "-S", file]).split(": ", 1)[0].split(":", 1)[0]
-            if owner in owners:
-                continue
-            owners.add(owner)
-            copyright_file = Path("/usr/share/doc") / owner / "copyright"
-            if copyright_file.is_file():
-                copy_library(copyright_file, destination / owner / "copyright")
 
 
 def build_runtime(destination: Path, architecture: str | None = None) -> Path:

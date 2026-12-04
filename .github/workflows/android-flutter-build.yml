@@ -268,6 +268,15 @@ jobs:
       - name: Check build environment
         run: python3 tools/build_scripts/check_build_environment.py --products app --github-runner
 
+      # Fork 补丁：.49 的 boring-sys(BoringSSL) 在 Android 上要用 CMake 编译，
+      # app/build.gradle.kts 把 CMAKE 指向 $ANDROID_SDK/cmake/3.22.1/bin/cmake，
+      # runner 默认没装这个版本就会报 "failed to execute command: cmake not installed"。
+      - name: Install Android SDK CMake
+        run: |
+          SDKM=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          yes | "$SDKM" --install "cmake;3.22.1" > /dev/null
+          ls "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+
       - name: Build and package Android app
         env:
           # Fork 补丁：runner 在国内镜像 502 时会让 Gradle 直接失败，CI 上只用官方 maven 仓库。
