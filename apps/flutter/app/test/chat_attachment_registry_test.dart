@@ -715,7 +715,7 @@ class _AttachmentRegistryBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected registry call: ${request.methodName}');
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Submits actions through the production retained Compose session contract.
@@ -866,6 +866,8 @@ core_proxy.ToolPkgContainerRuntime _runtime(String owner) =>
       hostEventHooks: const [],
       toolLifecycleHooks: const [],
       toolPermissionHooks: const [],
+      networkTlsProfiles: false,
+      suspends: const [],
       promptInputHooks: const [],
       promptHistoryHooks: const [],
       promptEstimateHistoryHooks: const [],

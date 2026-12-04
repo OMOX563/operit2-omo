@@ -39,12 +39,17 @@ impl MarketCommand {
 
     /// Creates a marketplace service client signed with the application's GitHub login.
     fn api(&self) -> MarketStatsApiService {
-        MarketStatsApiService::new()
+        MarketStatsApiService::new(Arc::new(self.github_auth()), self.context.httpHost.clone().expect("Marketplace requires HTTP"))
     }
 
     /// Returns the GitHub auth preference service used by market writes.
     fn github_auth(&self) -> GitHubAuthPreferences {
-        GitHubAuthPreferences::getInstance()
+        GitHubAuthPreferences::withStorage(
+            self.context
+                .runtimeStorageHost
+                .clone()
+                .expect("Market commands require the runtime storage host"),
+        )
     }
 
     /// Returns the skill repository bound to the active host context.

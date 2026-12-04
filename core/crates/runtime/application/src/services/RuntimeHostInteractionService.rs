@@ -42,6 +42,8 @@ pub enum RuntimeHostInteractionKind {
     SystemRecognizeText,
     #[serde(rename = "system_operation")]
     SystemOperation,
+    #[serde(rename = "system_video_read")]
+    SystemVideoRead,
     #[serde(rename = "file_open")]
     FileOpen,
     #[serde(rename = "file_share")]
@@ -77,6 +79,7 @@ pub struct RuntimeHostInteractionRequest {
     pub systemLanguageCode: Option<RuntimeHostInteractionSystemLanguageCodePayload>,
     pub systemRecognizeText: Option<RuntimeHostInteractionSystemRecognizeTextPayload>,
     pub systemOperation: Option<RuntimeHostInteractionSystemOperationPayload>,
+    pub systemVideoRead: Option<RuntimeHostInteractionSystemVideoReadPayload>,
     pub fileOpen: Option<RuntimeHostInteractionFileOpenPayload>,
     pub fileShare: Option<RuntimeHostInteractionFileSharePayload>,
     pub audioPlay: Option<RuntimeHostInteractionAudioPlayPayload>,
@@ -169,6 +172,13 @@ impl RuntimeHostInteractionRequest {
         request
     }
 
+    /// Requests a bounded binary output from the capture owner.
+    fn systemVideoRead(payload: RuntimeHostInteractionSystemVideoReadPayload) -> Self {
+        let mut request = Self::empty(RuntimeHostInteractionKind::SystemVideoRead);
+        request.systemVideoRead = Some(payload);
+        request
+    }
+
     fn fileOpen(payload: RuntimeHostInteractionFileOpenPayload) -> Self {
         let mut request = Self::empty(RuntimeHostInteractionKind::FileOpen);
         request.fileOpen = Some(payload);
@@ -241,6 +251,7 @@ impl RuntimeHostInteractionRequest {
             systemLanguageCode: None,
             systemRecognizeText: None,
             systemOperation: None,
+            systemVideoRead: None,
             fileOpen: None,
             fileShare: None,
             audioPlay: None,
@@ -326,6 +337,12 @@ pub struct RuntimeHostInteractionSystemRecognizeTextPayload {
 pub struct RuntimeHostInteractionSystemOperationPayload {
     pub operation: String,
     pub paramsJson: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Binary video read request sent to the capture owner.
+pub struct RuntimeHostInteractionSystemVideoReadPayload {
+    pub sessionId: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -459,6 +476,7 @@ pub struct RuntimeHostInteractionResponse {
     pub systemLanguageCode: Option<RuntimeHostInteractionSystemLanguageCodeResponse>,
     pub systemRecognizeText: Option<RuntimeHostInteractionSystemRecognizeTextResponse>,
     pub systemOperation: Option<RuntimeHostInteractionSystemOperationResponse>,
+    pub systemVideoRead: Option<RuntimeHostInteractionSystemVideoReadResponse>,
     pub fileOpen: Option<RuntimeHostInteractionFileOperationResponse>,
     pub fileShare: Option<RuntimeHostInteractionFileOperationResponse>,
     pub audioPlay: Option<RuntimeHostInteractionAudioPlayResponse>,
@@ -615,6 +633,7 @@ impl RuntimeHostInteractionResponse {
             systemLanguageCode: None,
             systemRecognizeText: None,
             systemOperation: None,
+            systemVideoRead: None,
             fileOpen: None,
             fileShare: None,
             audioPlay: None,
@@ -719,6 +738,13 @@ pub struct RuntimeHostInteractionSystemOperationResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+/// Complete ODV2 binary envelope returned by the capture owner.
+pub struct RuntimeHostInteractionSystemVideoReadResponse {
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 /// File operation response payload.
 pub struct RuntimeHostInteractionFileOperationResponse {
     pub success: bool,
@@ -774,7 +800,7 @@ struct RuntimeHostInteractionState {
     nextSequence: u64,
 }
 
-struct RuntimeHostInteractionBroker {
+pub(crate) struct RuntimeHostInteractionBroker {
     state: Mutex<RuntimeHostInteractionState>,
     changed: Condvar,
     asyncChanged: Notify,
@@ -790,7 +816,7 @@ impl Default for RuntimeHostInteractionBroker {
     }
 }
 
-static RUNTIME_HOST_INTERACTIONS: OnceLock<RuntimeHostInteractionBroker> = OnceLock::new();
+
 
 #[derive(Default)]
 struct ChatToolPermissionState {
@@ -799,6 +825,7 @@ struct ChatToolPermissionState {
 }
 
 struct ChatToolPermissionBroker {
+    scope: String,
     state: Mutex<ChatToolPermissionState>,
     changed: Notify,
     requests: MutableStateFlow<Vec<RuntimeHostInteractionToolPermissionRequest>>,
@@ -807,6 +834,7 @@ struct ChatToolPermissionBroker {
 impl Default for ChatToolPermissionBroker {
     fn default() -> Self {
         Self {
+            scope: String::new(),
             state: Mutex::new(ChatToolPermissionState::default()),
             changed: Notify::new(),
             requests: mutableStateFlow(Vec::new()),
@@ -814,7 +842,7 @@ impl Default for ChatToolPermissionBroker {
     }
 }
 
-static CHAT_TOOL_PERMISSIONS: OnceLock<ChatToolPermissionBroker> = OnceLock::new();
+static CHAT_TOOL_PERMISSIONS: OnceLock<Mutex<BTreeMap<String, Arc<ChatToolPermissionBroker>>>> = OnceLock::new();
 
 /// Retires a pending approval when its awaiting tool future completes or is cancelled.
 struct ChatToolPermissionRequestGuard<'a> {
@@ -833,9 +861,10 @@ impl Drop for ChatToolPermissionRequestGuard<'_> {
     }
 }
 
-/// Returns the process-wide chat tool permission broker.
-fn chatToolPermissionBroker() -> &'static ChatToolPermissionBroker {
-    CHAT_TOOL_PERMISSIONS.get_or_init(ChatToolPermissionBroker::default)
+/// Returns approval state only for the addressed Core owner namespace.
+fn chatToolPermissionBroker(scope: &str) -> Arc<ChatToolPermissionBroker> {
+    CHAT_TOOL_PERMISSIONS.get_or_init(Default::default).lock().expect("Permission registry poisoned")
+        .entry(scope.into()).or_insert_with(|| Arc::new(ChatToolPermissionBroker { scope: scope.into(), ..Default::default() })).clone()
 }
 
 impl ChatToolPermissionBroker {
@@ -852,10 +881,10 @@ impl ChatToolPermissionBroker {
                 .cmp(&right.requestedAtMillis)
                 .then_with(|| left.requestId.cmp(&right.requestId))
         });
-        crate::services::WorkActivityService::permissionsChanged(requests.clone());
+        crate::services::WorkActivityService::permissionsChanged(&self.scope, requests.clone());
         if self.requests.value() != requests {
             self.requests.set_value(requests);
-            crate::plugins::toolpkg::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::notify();
+            crate::plugins::toolpkg::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::notify(&self.scope);
         }
     }
 
@@ -979,6 +1008,7 @@ impl ChatToolPermissionBroker {
 
 /// Service facade for publishing and responding to host interaction requests.
 pub struct RuntimeHostInteractionService {
+    broker: Arc<RuntimeHostInteractionBroker>,
     systemOperationHost: Option<Arc<dyn SystemOperationHost>>,
     httpHost: Option<Arc<dyn operit_host_api::HttpHost>>,
 }
@@ -1163,6 +1193,7 @@ impl RuntimeImageStream {
             .openHttpByteStream(
                 request.id.clone(),
                 operit_host_api::HttpRequestData {
+                    tlsProfile: None,
                     url: url.to_string(),
                     method: "GET".to_string(),
                     headers: Vec::new(),
@@ -1229,9 +1260,10 @@ pub struct RuntimeMediaPoolData {
     pub height: i32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 /// Blocking stream of pending host interaction requests for selected kinds.
 pub struct RuntimeHostInteractionEventStream {
+    broker: Arc<RuntimeHostInteractionBroker>,
     kinds: Vec<RuntimeHostInteractionKind>,
 }
 
@@ -1241,10 +1273,13 @@ impl Stream for RuntimeHostInteractionEventStream {
     /// Collects matching pending interactions in broker insertion order.
     fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
         Box::pin(async move {
-            let broker = runtimeHostInteractionBroker();
+            let broker = self.broker.clone();
             let mut delivered = BTreeSet::<String>::new();
             loop {
-                let changed = broker.asyncChanged.notified();
+                // Register before scanning: notify_waiters does not retain a
+                // notification emitted between the scan and the first poll.
+                let mut changed = Box::pin(broker.asyncChanged.notified());
+                changed.as_mut().enable();
                 let next = broker
                     .state
                     .lock()
@@ -1273,6 +1308,7 @@ impl RuntimeHostInteractionService {
     /// Creates the host interaction service facade.
     pub fn getInstance(context: &HostManager) -> Self {
         Self {
+            broker: scopedBroker(&context.ownerInteractionScope),
             systemOperationHost: context.systemOperationHost.clone(),
             httpHost: context.httpHost.clone(),
         }
@@ -1367,12 +1403,12 @@ impl RuntimeHostInteractionService {
         requestId: String,
         response: RuntimeHostInteractionResponse,
     ) -> Result<(), String> {
-        runtimeHostInteractionBroker().respond(&requestId, response)
+        self.broker.respond(&requestId, response)
     }
 
     /// Acknowledges a non-blocking owner-host notification after it is consumed.
     pub fn acknowledgeOwnerHostInteraction(&self, requestId: String) -> Result<(), String> {
-        runtimeHostInteractionBroker().acknowledge(&requestId)
+        self.broker.acknowledge(&requestId)
     }
 
     /// Creates an event stream for owner-host interaction requests of selected kinds.
@@ -1380,23 +1416,8 @@ impl RuntimeHostInteractionService {
         &self,
         kinds: Vec<RuntimeHostInteractionKind>,
     ) -> RuntimeHostInteractionEventStream {
-        RuntimeHostInteractionEventStream { kinds }
+        RuntimeHostInteractionEventStream { kinds, broker: self.broker.clone() }
     }
-}
-
-/// Requests browser automation from the owner host and waits for a response.
-pub fn requestOwnerBrowserAutomation(
-    payload: RuntimeHostInteractionBrowserAutomationPayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionBrowserAutomationResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::browserAutomation(payload),
-        timeout,
-    )?;
-    response
-        .browserAutomation
-        .ok_or_else(|| "browser automation response payload is missing".to_string())
 }
 
 /// Requests a browser session command from the owner host and waits without
@@ -1405,24 +1426,15 @@ pub async fn requestOwnerBrowserSessionAsync(
     payload: RuntimeHostInteractionBrowserSessionPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionBrowserSessionResponse, String> {
-    let response = runtimeHostInteractionBroker()
-        .requestAsync(
-            RuntimeHostInteractionTarget::OwnerHost,
-            RuntimeHostInteractionRequest::browserSession(payload),
-            timeout,
-        )
-        .await?;
-    response
-        .browserSession
-        .ok_or_else(|| "browser session response payload is missing".to_string())
+    requestOwnerBrowserSessionAsyncScoped("", payload, timeout).await
 }
 
 /// Requests a web visit from the owner host and waits for a response.
-pub fn requestOwnerWebVisit(
+pub fn requestOwnerWebVisit(scope: &str,
     payload: RuntimeHostInteractionWebVisitPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionWebVisitResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
+    let response = scopedBroker(scope).request(
         RuntimeHostInteractionTarget::OwnerHost,
         RuntimeHostInteractionRequest::webVisit(payload),
         timeout,
@@ -1430,49 +1442,6 @@ pub fn requestOwnerWebVisit(
     response
         .webVisit
         .ok_or_else(|| "web visit response payload is missing".to_string())
-}
-
-/// Requests a Compose WebView controller action from the owner host.
-pub fn requestOwnerComposeWebViewController(
-    payload: RuntimeHostInteractionComposeWebViewControllerPayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionComposeWebViewControllerResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::composeWebViewController(payload),
-        timeout,
-    )?;
-    response
-        .composeWebViewController
-        .ok_or_else(|| "compose webview response payload is missing".to_string())
-}
-
-/// Requests one Compose DSL file-picker interaction from the owner host.
-pub fn requestOwnerComposeFilePicker(
-    payload: RuntimeHostInteractionComposeFilePickerPayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionComposeFilePickerResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::composeFilePicker(payload),
-        timeout,
-    )?;
-    response
-        .composeFilePicker
-        .ok_or_else(|| "compose file picker response payload is missing".to_string())
-}
-
-/// Requests an export through the owner host file-save selector.
-pub fn requestOwnerComposeFileSave(
-    payload: RuntimeHostInteractionComposeFileSavePayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionComposeFileSaveResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::composeFileSave(payload),
-        timeout,
-    )?;
-    response.composeFileSave.ok_or_else(|| "compose file save response payload is missing".to_string())
 }
 
 /// Requests a screenshot capture from the owner host.
@@ -1519,11 +1488,11 @@ pub fn requestOwnerSystemRecognizeText(
 }
 
 /// Requests a system operation from the owner host.
-pub fn requestOwnerSystemOperation(
+pub fn requestOwnerSystemOperation(scope: &str,
     payload: RuntimeHostInteractionSystemOperationPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionSystemOperationResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
+    let response = scopedBroker(scope).request(
         RuntimeHostInteractionTarget::OwnerHost,
         RuntimeHostInteractionRequest::systemOperation(payload),
         timeout,
@@ -1533,12 +1502,25 @@ pub fn requestOwnerSystemOperation(
         .ok_or_else(|| "system operation response payload is missing".to_string())
 }
 
+/// Reads binary video directly from the owner without generic JSON system operations.
+pub fn requestOwnerSystemVideoRead(
+    payload: RuntimeHostInteractionSystemVideoReadPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionSystemVideoReadResponse, String> {
+    let response = runtimeHostInteractionBroker().request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::systemVideoRead(payload),
+        timeout,
+    )?;
+    response.systemVideoRead.ok_or_else(|| "system video read response payload is missing".to_string())
+}
+
 /// Awaits a system operation on the owner event loop, including single-threaded hosts.
-pub async fn requestOwnerSystemOperationAsync(
+pub async fn requestOwnerSystemOperationAsync(scope: &str,
     payload: RuntimeHostInteractionSystemOperationPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionSystemOperationResponse, String> {
-    let response = runtimeHostInteractionBroker().requestAsync(
+    let response = scopedBroker(scope).requestAsync(
         RuntimeHostInteractionTarget::OwnerHost,
         RuntimeHostInteractionRequest::systemOperation(payload),
         timeout,
@@ -1667,8 +1649,8 @@ pub fn requestOwnerLocalInference(
 }
 
 /// Returns unresolved public requests for plugin approval presenters across chats.
-pub fn pendingToolPermissions() -> Vec<RuntimeHostInteractionToolPermissionRequest> {
-    let mut requests = chatToolPermissionBroker().requests.value();
+pub fn pendingToolPermissions(scope: &str) -> Vec<RuntimeHostInteractionToolPermissionRequest> {
+    let mut requests = chatToolPermissionBroker(scope).requests.value();
     for request in &mut requests {
         request.tool.parameters.retain(|parameter| !matches!(parameter.name.as_str(),
             "__operit_package_caller_name" | "__operit_package_chat_id" | "__operit_package_caller_card_id"));
@@ -1678,9 +1660,10 @@ pub fn pendingToolPermissions() -> Vec<RuntimeHostInteractionToolPermissionReque
 
 /// Returns the permission requests currently pending for one chat.
 pub fn chatToolPermissionRequestsFlow(
+    scope: &str,
     chatId: String,
 ) -> StateFlow<Vec<RuntimeHostInteractionToolPermissionRequest>> {
-    chatToolPermissionBroker()
+    chatToolPermissionBroker(scope)
         .requests
         .asStateFlow()
         .map(move |requests| {
@@ -1693,21 +1676,23 @@ pub fn chatToolPermissionRequestsFlow(
 
 /// Responds to a permission request through its owning chat scope.
 pub fn respondChatToolPermission(
+    scope: &str,
     chatId: String,
     requestId: String,
     result: String,
 ) -> Result<(), String> {
-    chatToolPermissionBroker().respond(&chatId, &requestId, result)
+    chatToolPermissionBroker(scope).respond(&chatId, &requestId, result)
 }
 
 /// Publishes a permission request into its chat state and awaits the chat decision.
 pub async fn requestChatToolPermissionAsync(
+    scope: &str,
     chatId: String,
     tool: RuntimeHostInteractionToolPermissionTool,
     description: String,
     timeout: Duration,
 ) -> Result<String, String> {
-    chatToolPermissionBroker()
+    chatToolPermissionBroker(scope)
         .request(chatId, tool, description, timeout)
         .await
 }
@@ -1716,14 +1701,19 @@ pub async fn requestChatToolPermissionAsync(
 
 /// Publishes one application notification event to the owner host.
 pub fn publishOwnerAppNotification(payload: RuntimeHostInteractionAppNotificationPayload) {
-    runtimeHostInteractionBroker().publish(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::appNotification(payload),
-    );
+    publishOwnerAppNotificationScoped("", payload)
 }
 
-fn runtimeHostInteractionBroker() -> &'static RuntimeHostInteractionBroker {
-    RUNTIME_HOST_INTERACTIONS.get_or_init(RuntimeHostInteractionBroker::default)
+/// Returns the embedded frontend's explicit process interaction namespace.
+fn runtimeHostInteractionBroker() -> Arc<RuntimeHostInteractionBroker> {
+    scopedBroker("")
+}
+
+/// Shares a broker only between hosts carrying the same explicit owner namespace.
+pub(crate) fn scopedBroker(scope: &str) -> Arc<RuntimeHostInteractionBroker> {
+    static BROKERS: OnceLock<Mutex<BTreeMap<String, Arc<RuntimeHostInteractionBroker>>>> = OnceLock::new();
+    BROKERS.get_or_init(Default::default).lock().expect("Owner broker registry poisoned")
+        .entry(scope.into()).or_default().clone()
 }
 
 impl RuntimeHostInteractionEventStream {
@@ -1743,7 +1733,7 @@ impl RuntimeHostInteractionBroker {
     }
 
     /// Enqueues one interaction and waits for its response or timeout.
-    fn request(
+    pub(crate) fn request(
         &self,
         target: RuntimeHostInteractionTarget,
         request: RuntimeHostInteractionRequest,
@@ -1841,11 +1831,7 @@ impl RuntimeHostInteractionBroker {
             // response inserted between the scan and the select below would
             // otherwise be missed until the timeout fires.
             let mut changed = Box::pin(self.asyncChanged.notified());
-            std::future::poll_fn(|context| {
-                let _ = changed.as_mut().poll(context);
-                std::task::Poll::Ready(())
-            })
-            .await;
+            changed.as_mut().enable();
             {
                 let mut state = self
                     .state
@@ -1952,6 +1938,60 @@ impl RuntimeHostInteractionBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rejects another identity's approval even when both identities use the same chat ID.
+    #[test]
+    fn permission_requests_stay_with_their_core_owner() {
+        let first = chatToolPermissionBroker("permission-core-first");
+        let second = chatToolPermissionBroker("permission-core-second");
+        let request = RuntimeHostInteractionToolPermissionRequest {
+            requestId: "owner-request".into(), chatId: "same-chat".into(),
+            tool: RuntimeHostInteractionToolPermissionTool { name: "write_file".into(), parameters: vec![] },
+            description: "Write".into(), requestedAtMillis: 1,
+        };
+        let mut state = first.state.lock().unwrap();
+        state.pending.insert(request.requestId.clone(), request);
+        first.refreshRequests(&state);
+        drop(state);
+        assert_eq!(pendingToolPermissions("permission-core-first").len(), 1);
+        assert!(pendingToolPermissions("permission-core-second").is_empty());
+        assert!(second.respond("same-chat", "owner-request", "allow".into()).is_err());
+        first.respond("same-chat", "owner-request", "deny".into()).unwrap();
+        assert!(pendingToolPermissions("permission-core-first").is_empty());
+    }
+
+    /// Prevents another identity from observing, acknowledging or answering owner requests.
+    #[test]
+    fn ownerInteractionScopesAreIsolated() {
+        let first = scopedBroker("identity-broker-test-first");
+        let second = scopedBroker("identity-broker-test-second");
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &scopedBroker("identity-broker-test-first")));
+        let request = RuntimeHostInteractionRequest::fileOpen(RuntimeHostInteractionFileOpenPayload { path: "/operitapp/data/test".into() });
+        let id = request.requestId.clone();
+        first.publish(RuntimeHostInteractionTarget::OwnerHost, request);
+        assert!(first.state.lock().unwrap().pending.contains_key(&id));
+        assert!(!second.state.lock().unwrap().pending.contains_key(&id));
+        assert!(second.acknowledge(&id).is_err());
+        assert!(second.respond(&id, RuntimeHostInteractionResponse::empty()).is_err());
+        first.acknowledge(&id).unwrap();
+        let request = std::thread::spawn(|| requestOwnerSystemOperation("identity-broker-test-first",
+            RuntimeHostInteractionSystemOperationPayload { operation: "toast".into(), paramsJson: "{}".into() },
+            Duration::from_secs(5)));
+        let mut state = first.state.lock().unwrap();
+        while state.pending.is_empty() {
+            let (next, timeout) = first.changed.wait_timeout(state, Duration::from_secs(5)).unwrap();
+            assert!(!timeout.timed_out(), "Scoped owner operation was not published");
+            state = next;
+        }
+        let id = state.pending.keys().next().unwrap().clone();
+        assert!(!second.state.lock().unwrap().pending.contains_key(&id));
+        drop(state);
+        let mut response = RuntimeHostInteractionResponse::empty();
+        response.systemOperation = Some(RuntimeHostInteractionSystemOperationResponse { resultJson: "{\"success\":true}".into() });
+        first.respond(&id, response).unwrap();
+        assert_eq!(request.join().unwrap().unwrap().resultJson, "{\"success\":true}");
+    }
 
     /// Creates an isolated broker snapshot with requests in two different chats.
     fn permissionBroker() -> ChatToolPermissionBroker {
@@ -2140,4 +2180,87 @@ mod tests {
 
         assert_eq!(error, "owner tts failed");
     }
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerBrowserAutomationScoped(scope: &str,
+    payload: RuntimeHostInteractionBrowserAutomationPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionBrowserAutomationResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::browserAutomation(payload),
+        timeout,
+    )?;
+    response
+        .browserAutomation
+        .ok_or_else(|| "browser automation response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub async fn requestOwnerBrowserSessionAsyncScoped(scope: &str,
+    payload: RuntimeHostInteractionBrowserSessionPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionBrowserSessionResponse, String> {
+    let response = scopedBroker(scope)
+        .requestAsync(
+            RuntimeHostInteractionTarget::OwnerHost,
+            RuntimeHostInteractionRequest::browserSession(payload),
+            timeout,
+        )
+        .await?;
+    response
+        .browserSession
+        .ok_or_else(|| "browser session response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerComposeWebViewControllerScoped(scope: &str,
+    payload: RuntimeHostInteractionComposeWebViewControllerPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionComposeWebViewControllerResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::composeWebViewController(payload),
+        timeout,
+    )?;
+    response
+        .composeWebViewController
+        .ok_or_else(|| "compose webview response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerComposeFilePickerScoped(scope: &str,
+    payload: RuntimeHostInteractionComposeFilePickerPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionComposeFilePickerResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::composeFilePicker(payload),
+        timeout,
+    )?;
+    response
+        .composeFilePicker
+        .ok_or_else(|| "compose file picker response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerComposeFileSaveScoped(scope: &str,
+    payload: RuntimeHostInteractionComposeFileSavePayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionComposeFileSaveResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::composeFileSave(payload),
+        timeout,
+    )?;
+    response.composeFileSave.ok_or_else(|| "compose file save response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn publishOwnerAppNotificationScoped(scope: &str, payload: RuntimeHostInteractionAppNotificationPayload) {
+    scopedBroker(scope).publish(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::appNotification(payload),
+    );
 }

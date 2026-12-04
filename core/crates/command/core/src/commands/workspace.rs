@@ -150,7 +150,7 @@ fn execute_workspace_program(
     let workspacePath = workspaceRecord.primaryFolder().path.clone();
     let context = &application.hostManager;
     let vfs = context.vfs()?;
-    let cwd = vfs.file(&local_workspace_path(&workspacePath)?)?;
+    let cwd = vfs.file(&local_workspace_path(&application.hostManager, &workspacePath)?)?;
     let host = context
         .managedRuntimeHost
         .as_ref()
@@ -206,7 +206,13 @@ async fn create_workspace(
             validate_folder(application, &path).await?;
             path
         }
-        None => WorkspaceUtils::createNewDefaultWorkspace()?,
+        None => WorkspaceUtils::createNewDefaultWorkspace(
+            application
+                .hostManager
+                .runtimeStorageHost
+                .clone()
+                .ok_or("Workspace commands require runtime storage")?,
+        )?,
     };
     let folder = WorkspaceFolder {
         name: "default".into(),
@@ -264,8 +270,8 @@ fn show_workspace(
 fn folder_source_path(kind: &str, path: &str) -> Result<String, String> {
     match kind {
         "--native" => VfsPath::nativePathToVfs(path),
-        "--vfs" => match FileUtils::splitQualifiedVfsPath(path) {
-            Some((node, path)) => Ok(FileUtils::qualifyVfsPath(
+        "--vfs" => match VfsPath::splitNodePath(path) {
+            Some((node, path)) => Ok(VfsPath::nodePath(
                 node,
                 &VfsPath::normalizeWorkspaceVfsPath(path)?,
             )),
@@ -277,7 +283,7 @@ fn folder_source_path(kind: &str, path: &str) -> Result<String, String> {
 
 /// Gives local mounts the same node ownership persisted by the graphical workspace picker.
 fn qualify_folder_path(application: &OperitApplication, path: &str) -> Result<String, String> {
-    if FileUtils::splitQualifiedVfsPath(path).is_some() {
+    if VfsPath::splitNodePath(path).is_some() || VfsPath::managedStoragePath(path).is_some() {
         return Ok(path.to_owned());
     }
     let storage = application
@@ -288,7 +294,7 @@ fn qualify_folder_path(application: &OperitApplication, path: &str) -> Result<St
     let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage)
         .identity()?
         .nodeId;
-    Ok(FileUtils::qualifyVfsPath(&node, path))
+    Ok(VfsPath::nodePath(&node, path))
 }
 
 /// Verifies directory existence through the owning node's file tool before persisting a mount.
@@ -436,11 +442,11 @@ fn delete_workspace(
 }
 
 /// Restricts local process execution and config reads to folders owned by this node.
-fn local_workspace_path(path: &str) -> Result<String, String> {
-    match FileUtils::splitQualifiedVfsPath(path) {
+fn local_workspace_path(host: &HostManager, path: &str) -> Result<String, String> {
+    match VfsPath::splitNodePath(path) {
         Some((node, path))
             if Some(node)
-                == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::localNodeId()
+                == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.runtimeStorageHost.clone().ok_or("Workspace requires runtime storage")?).identity().ok().map(|identity| identity.nodeId)
                     .as_deref() =>
         {
             Ok(path.to_owned())
@@ -561,7 +567,7 @@ fn list_workspace_commands(
         return Err("usage: operit2 workspace commands <workspace-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
-    let workspacePath = local_workspace_path(&workspace.primaryFolder().path)?;
+    let workspacePath = local_workspace_path(&application.hostManager, &workspace.primaryFolder().path)?;
     list_commands_at_path(
         &application.hostManager,
         workspaceId,
@@ -580,9 +586,9 @@ async fn run_workspace_shortcut(
         return Err("usage: operit2 workspace run <workspace-id> <command-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
-    let workspacePath = local_workspace_path(&workspace.primaryFolder().path)?;
+    let workspacePath = local_workspace_path(&application.hostManager, &workspace.primaryFolder().path)?;
     use operit_tools::ToolExecutionManager::{
-        ToolExecutionManager, ToolExposureMode, ToolRuntimeContext,
+        ToolExecutionManager, ToolRuntimeContext,
     };
     let context = ToolRuntimeContext {
         callerName: None,
@@ -590,7 +596,7 @@ async fn run_workspace_shortcut(
         callerParticipantId: None,
         workspacePath: Some(workspacePath.clone()),
         workspaceFolders: workspace.folderPaths(),
-        toolExposureMode: ToolExposureMode::CLI,
+
         extensionOwner: "core:cli".into(),
         executionData: serde_json::Map::new(),
     };

@@ -9,6 +9,7 @@ pub struct ProfileTerminalHost {
     base: Arc<dyn TerminalHost>,
     storage: Arc<dyn RuntimeStorageHost>,
     state: Mutex<ProfileState>,
+    lifecycle: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ impl ProfileTerminalHost {
             base,
             storage,
             state: Mutex::new(ProfileState::default()),
+            lifecycle: Mutex::new(()),
         }
     }
 
@@ -34,6 +36,11 @@ impl ProfileTerminalHost {
         self.state
             .lock()
             .map_err(|_| HostError::new("Terminal profile registry mutex poisoned"))
+    }
+
+    /// Serializes session creation, registry edits, and destructive filesystem management.
+    fn lifecycle(&self) -> HostResult<std::sync::MutexGuard<'_, ()>> {
+        self.lifecycle.lock().map_err(|_| HostError::new("Terminal lifecycle mutex poisoned"))
     }
 
     /// Initializes untouched devices from host registrations; persisted errors remain visible.
@@ -206,6 +213,11 @@ impl ProfileTerminalHost {
 
     /// Opens a named session in its exact configured implementation.
     fn create(&self, name: &str, profile: TerminalProfile) -> HostResult<TerminalSessionInfo> {
+        let _lifecycle = self.lifecycle()?;
+        // Recheck after acquiring the lifecycle lock so an uninstall cannot race a stale selection.
+        if !profile.id.is_empty() && !self.settings()?.profiles.iter().any(|entry| entry == &profile) {
+            return Err(HostError::new("Terminal profile changed; select it again"));
+        }
         let host = self.host(&profile)?;
         let prefix = format!("profile_{}:", profile.id);
         let mut result = host.createOrGetTerminalSession(
@@ -223,9 +235,82 @@ impl ProfileTerminalHost {
 }
 
 impl TerminalHost for ProfileTerminalHost {
+    /// Resolves the immutable launch profile and remembers the actual process owner.
+    fn openTerminalSession(&self, request: &TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
+        let _lifecycle = self.lifecycle()?;
+        let profile = self.profile(&request.terminal, &request.terminalType)?;
+        let host = self.host(&profile)?;
+        let prefix = format!("profile_{}:", profile.id);
+        let mut selected = request.clone();
+        selected.terminal = profile.terminal;
+        selected.sessionName = format!("{prefix}{}", request.sessionName);
+        let mut result = host.openTerminalSession(&selected)?;
+        self.remember(&result.sessionId, host)?;
+        self.state()?.names.insert(result.sessionId.clone(), (request.sessionName.clone(), prefix));
+        result.sessionName = request.sessionName.clone();
+        Ok(result)
+    }
     /// Returns the host's architecture-compatible downloadable distribution catalog.
     fn terminalDistributions(&self) -> HostResult<Vec<TerminalDistribution>> {
         self.base.terminalDistributions()
+    }
+
+    /// Lists installed files independently of whether their launch entries still exist.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<TerminalDistributionStorage>> {
+        let _lifecycle = self.lifecycle()?;
+        let settings = self.settings()?;
+        let mut storage = self.base.terminalDistributionStorage()?;
+        if let Some(storage) = &mut storage {
+            for instance in &mut storage.instances {
+                instance.profileIds = self.base.terminalDistributionProfileIds(&instance.instanceId, &settings.profiles)?;
+            }
+        }
+        Ok(storage)
+    }
+
+    /// Forwards native reference resolution for managed instances.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[TerminalProfile]) -> HostResult<Vec<String>> {
+        self.base.terminalDistributionProfileIds(instanceId, profiles)
+    }
+
+    /// Removes launch references durably before deleting a managed rootfs, retaining failed cleanup as an orphan.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        let _lifecycle = self.lifecycle()?;
+        let mut settings = self.settings()?;
+        let references = self.base.terminalDistributionProfileIds(instanceId, &settings.profiles)?;
+        if references.contains(&settings.defaultProfileId) {
+            return Err(HostError::new("Select another default terminal before uninstalling this distribution"));
+        }
+        // Closing every terminal also covers profiles deleted or edited while their old hosts stayed alive.
+        for session in self.listSessions()? {
+            if self.session(&session.sessionId)?.pollPtyExitCode(&session.sessionId)?.is_none() {
+                return Err(HostError::new("Close all terminal sessions before uninstalling a Linux distribution"));
+            }
+        }
+        if !references.is_empty() {
+            settings.profiles.retain(|profile| !references.contains(&profile.id));
+            settings.revision = settings.revision.checked_add(1)
+                .ok_or_else(|| HostError::new("Terminal profile revision exhausted"))?;
+            settings.validate()?;
+            self.storage.writeBytesAtomically(TERMINAL_PROFILES_PATH, &settings.toBytes()?)?;
+            let mut state = self.state()?;
+            state.settings = Some(settings);
+            state.hosts.retain(|profile, _| !references.contains(&profile.id));
+        }
+        self.base.removeTerminalDistribution(instanceId).map_err(|error| HostError::new(format!(
+            "Terminal filesystem cleanup failed; the remaining instance can be removed again: {}", error.message,
+        )))
+    }
+
+    /// Preserves the installer's cross-process cache locks.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        self.base.clearTerminalDistributionCache()
+    }
+
+    /// Opens a managed directory on its owning device.
+    fn openTerminalDistributionDirectory(&self, instanceId: &str) -> HostResult<()> {
+        let _lifecycle = self.lifecycle()?;
+        self.base.openTerminalDistributionDirectory(instanceId)
     }
 
     /// Registers a fully installed instance without changing the user's default selection.
@@ -246,6 +331,7 @@ impl TerminalHost for ProfileTerminalHost {
             progress,
         )?;
         let registration: HostResult<()> = (|| {
+            let _lifecycle = self.lifecycle()?;
             self.base.configuredTerminal(&profile)?;
             let mut state = self.state()?;
             let mut settings = state
@@ -302,6 +388,7 @@ impl TerminalHost for ProfileTerminalHost {
     }
     /// Validates the whole registry before atomically publishing its durable replacement.
     fn saveTerminalProfileSettings(&self, mut settings: TerminalProfileSettings) -> HostResult<()> {
+        let _lifecycle = self.lifecycle()?;
         settings.validate()?;
         let support = self.base.terminalProfileSupport()?;
         let info = self.base.terminalInfo()?;
@@ -441,6 +528,7 @@ impl TerminalHost for ProfileTerminalHost {
         rows: u16,
         cols: u16,
     ) -> HostResult<String> {
+        let _lifecycle = self.lifecycle()?;
         let profile = self.profile(terminal, kind)?;
         let host = self.host(&profile)?;
         let id = host.startPtySession(name, &profile.terminal, kind, directory, rows, cols)?;
@@ -448,6 +536,13 @@ impl TerminalHost for ProfileTerminalHost {
         Ok(id)
     }
     /// Drains output from the session's original host.
+    /// Awaits binary output from the backend that owns this exact session.
+    fn nextPtySessionOutput<'a>(&'a self, sessionId: &'a str) -> crate::TerminalPtyOutputFuture<'a> {
+        Box::pin(async move {
+            self.session(sessionId)?.nextPtySessionOutput(sessionId).await
+        })
+    }
+
     fn readPtySession(&self, id: &str) -> HostResult<Vec<u8>> {
         self.session(id)?.readPtySession(id)
     }
@@ -463,30 +558,33 @@ impl TerminalHost for ProfileTerminalHost {
     fn pollPtyExitCode(&self, id: &str) -> HostResult<Option<i32>> {
         self.session(id)?.pollPtyExitCode(id)
     }
-    /// Removes routing only after the original host closes successfully.
+    /// Serializes PTY release; closing an absent session already satisfies the request.
     fn closePtySession(&self, id: &str) -> HostResult<()> {
-        self.session(id)?.closePtySession(id)?;
         let mut state = self.state()?;
+        let Some(host) = state.sessions.get(id) else {
+            return Ok(());
+        };
+        host.closePtySession(id)?;
         state.sessions.remove(id);
         state.names.remove(id);
         Ok(())
     }
-    /// Merges distinct host snapshots and adopts sessions created by host-owned integrations.
+    /// Serializes host snapshots with release so stale lists cannot restore closed routing.
     fn listSessions(&self) -> HostResult<Vec<TerminalSessionListEntry>> {
+        let mut state = self.state()?;
         let mut hosts = vec![self.base.clone()];
-        {
-            let state = self.state()?;
-            for host in state.hosts.values().chain(state.sessions.values()) {
-                if !hosts.iter().any(|entry| Arc::ptr_eq(entry, host)) {
-                    hosts.push(host.clone());
-                }
+        for host in state.hosts.values().chain(state.sessions.values()) {
+            if !hosts.iter().any(|entry| Arc::ptr_eq(entry, host)) {
+                hosts.push(host.clone());
             }
         }
         let mut sessions = Vec::new();
         for host in hosts {
             for mut session in host.listSessions()? {
-                self.remember(&session.sessionId, host.clone())?;
-                if let Some((name, _)) = self.state()?.names.get(&session.sessionId) {
+                state
+                    .sessions
+                    .insert(session.sessionId.clone(), host.clone());
+                if let Some((name, _)) = state.names.get(&session.sessionId) {
                     session.sessionName = name.clone();
                 }
                 sessions.push(session);
@@ -588,20 +686,28 @@ impl TerminalHost for ProfileTerminalHost {
     }
     /// Releases a named session after successful host closure.
     fn closeSession(&self, id: &str) -> HostResult<TerminalCloseOutput> {
-        let result = self.session(id)?.closeSession(id)?;
         let mut state = self.state()?;
+        let host = state
+            .sessions
+            .get(id)
+            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
+        let result = host.closeSession(id)?;
         state.sessions.remove(id);
         state.names.remove(id);
         Ok(result)
     }
     /// Preserves the original host's atomic idle-session ownership check.
     fn closeSessionIfIdle(&self, id: &str, name: &str) -> HostResult<TerminalCloseOutput> {
-        let actual = match self.state()?.names.get(id) {
+        let mut state = self.state()?;
+        let actual = match state.names.get(id) {
             Some((_, prefix)) => format!("{prefix}{name}"),
             None => name.to_string(),
         };
-        let result = self.session(id)?.closeSessionIfIdle(id, &actual)?;
-        let mut state = self.state()?;
+        let host = state
+            .sessions
+            .get(id)
+            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
+        let result = host.closeSessionIfIdle(id, &actual)?;
         state.sessions.remove(id);
         state.names.remove(id);
         Ok(result)

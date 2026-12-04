@@ -39,14 +39,17 @@ pub struct ClaudeProvider {
     pub enable_tool_call: bool,
     pub custom_headers: Vec<(String, String)>,
     enable_claude_1h_prompt_cache: bool,
+    gateway_binding: Option<String>,
     state: Arc<Mutex<ClaudeProviderState>>,
     cancel_signal: tokio::sync::watch::Sender<bool>,
 }
 
 #[derive(Debug, Default)]
 struct ClaudeProviderState {
+    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     inputTokenCount: i64,
     cachedInputTokenCount: i64,
+    cacheWriteInputTokenCount: i64,
     outputTokenCount: i64,
     cancelled: bool,
     tokenCacheManager: TokenCacheManager,
@@ -69,9 +72,16 @@ impl ClaudeProvider {
             enable_tool_call,
             custom_headers,
             enable_claude_1h_prompt_cache: false,
+            gateway_binding: None,
             state: Arc::new(Mutex::new(ClaudeProviderState::default())),
             cancel_signal: tokio::sync::watch::channel(false).0,
         }
+    }
+
+    /// Binds Messages HTTP traffic to the device owning a local gateway.
+    pub fn with_gateway_binding(mut self, binding: String) -> Self {
+        self.gateway_binding = Some(binding);
+        self
     }
 
     /// Matches Kotlin enableClaude1hPromptCache; existing callers keep the default TTL.
@@ -125,7 +135,8 @@ impl ClaudeProvider {
         &self,
         request: super::ProviderHttp::RequestBuilder,
     ) -> Result<super::ProviderHttp::Response, AiServiceError> {
-        let request = request.key_getter(self.key_getter.clone(), KeyAuthentication::Header("x-api-key".into()));
+        let request = request.key_getter(self.key_getter.clone(), KeyAuthentication::Header("x-api-key".into()))
+            .gateway_binding(self.gateway_binding.clone());
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
@@ -522,17 +533,7 @@ impl ClaudeProvider {
         let mut result_blocks = Vec::new();
         for matched_call in matched {
             let block = &blocks[matched_call.result_index];
-            let result_content = operit_util::ChatMarkupRegex::tag_ranges(&block.body, "content")
-                .into_iter()
-                .next()
-                .and_then(|(start, end)| {
-                    let raw = &block.body[start..end];
-                    raw.split_once('>').and_then(|(_, tail)| {
-                        tail.rsplit_once("</")
-                            .map(|(body, _)| body.trim().to_string())
-                    })
-                })
-                .unwrap_or_else(|| block.body.trim().to_string());
+            let result_content = &block.body;
             result_blocks.push(json!({
                 "type": "tool_result",
                 "tool_use_id": matched_call.call.id,
@@ -711,6 +712,11 @@ impl ClaudeProvider {
             .and_then(Value::as_i64)
             .unwrap_or(0)
             .max(0);
+        if cache_creation > 0 {
+            if let Ok(mut state) = self.state.lock() {
+                state.cacheWriteInputTokenCount = cache_creation;
+            }
+        }
         let token_counts = TokenCounts {
             input: input_base.saturating_add(if open_ai_compatible {
                 0
@@ -721,6 +727,16 @@ impl ClaudeProvider {
             output,
         };
         self.set_token_counts(token_counts.clone());
+        if let Some(usage) = usage {
+            let reported = if open_ai_compatible || usage.get("prompt_tokens").is_some() {
+                super::ProviderUsageNormalizer::openai(usage)
+            } else {
+                super::ProviderUsageNormalizer::anthropic(usage)
+            };
+            let mut state = self.state.lock().expect("ClaudeProvider state mutex poisoned");
+            state.reportedUsage = reported;
+            state.cacheWriteInputTokenCount = cache_creation;
+        }
         token_counts
     }
 }
@@ -728,6 +744,11 @@ impl ClaudeProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for ClaudeProvider {
+    /// Returns the accumulated server report, with missing fields left unknown.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.state.lock().expect("ClaudeProvider state mutex poisoned").reportedUsage.clone()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.state
             .lock()
@@ -746,8 +767,18 @@ impl AIService for ClaudeProvider {
             .expect("ClaudeProvider state mutex poisoned")
             .outputTokenCount
     }
+    fn cache_write_input_token_count(&self) -> i64 {
+        self.state
+            .lock()
+            .expect("ClaudeProvider state mutex poisoned")
+            .cacheWriteInputTokenCount
+    }
     fn provider_model(&self) -> String {
-        format!("{}:{}", self.provider_type, self.model_name)
+        let provider = match self.gateway_binding {
+            Some(_) => "LOCAL_GATEWAY",
+            None => &self.provider_type,
+        };
+        format!("{provider}:{}", self.model_name)
     }
     fn reset_token_counts(&mut self) {
         let mut state = self
@@ -755,8 +786,10 @@ impl AIService for ClaudeProvider {
             .lock()
             .expect("ClaudeProvider state mutex poisoned");
         state.tokenCacheManager.reset_token_counts();
-        state.inputTokenCount = 0;
+        state.reportedUsage = None;
+            state.inputTokenCount = 0;
         state.cachedInputTokenCount = 0;
+        state.cacheWriteInputTokenCount = 0;
         state.outputTokenCount = 0;
     }
     fn cancel_streaming(&mut self) {
@@ -853,6 +886,7 @@ impl ClaudeProvider {
         });
         let mut retry_count = 0;
         loop {
+            self.reset_token_counts();
             let request_body = self.create_request_body(&request)?;
             let first_output = FirstOutputDeadline::default();
             let result = first_output

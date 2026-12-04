@@ -9,6 +9,10 @@ mod audio_playback;
 mod bluetooth;
 pub mod documents;
 mod filesystem;
+#[cfg(target_env = "ohos")]
+mod bundled_resources;
+#[cfg(target_env = "ohos")]
+pub use bundled_resources::OhosBundledResourceHost;
 mod http;
 mod local_inference;
 mod managed_runtime;
@@ -78,6 +82,7 @@ pub fn createRuntimeHostManager(
     context.httpHost = Some(Arc::new(OhosHttpHost::new()));
     context.httpServerHost = Some(Arc::new(operit_host_native_common::NativeHttpServerHost));
     context.tcpHost = Some(Arc::new(operit_host_native_common::NativeTcpHost));
+    context.iceHost = Some(Arc::new(operit_host_native_common::NativeIceHost));
     context.serialPortHost = Some(Arc::new(operit_host_native_common::NativeSerialPortHost));
     context.webSocketHost = Some(Arc::new(OhosHttpHost::new()));
     context.managedRuntimeHost = Some(managedRuntimeHost);

@@ -1,12 +1,13 @@
 [package]
 name = "operit-cli"
-version = "2.0.0-preview.46"
+version = "2.0.0-preview.49"
 edition = "2021"
 license = "MIT"
 publish = false
 
 [features]
-default = []
+default = ["embedded-plugin-assets"]
+embedded-plugin-assets = ["operit-runtime/embedded-plugin-assets"]
 
 [[bin]]
 name = "operit2"
@@ -35,7 +36,7 @@ operit-plugin-sdk = { path = "../../core/crates/plugin/sdk" }
 operit-core-application = { path = "../../core/crates/application/core" }
 operit-command-core = { path = "../../core/crates/command/core" }
 operit-host-api = { path = "../../core/crates/foundation/host-api" }
-operit-host-native-common = { path = "../../hosts/common/operit-host-native-common", default-features = false, features = ["tcp", "serial", "storage", "daemon"] }
+operit-host-native-common = { path = "../../hosts/common/operit-host-native-common", default-features = false, features = ["tcp", "serial", "storage", "daemon", "web-visit", "gateway-client", "tls-profiles"] }
 operit-link = { path = "../../core/crates/foundation/link" }
 operit-model = { path = "../../core/crates/foundation/model" }
 operit-providers = { path = "../../core/crates/provider/services" }
@@ -51,6 +52,7 @@ serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1"
 sha2 = "0.10"
+similar = { version = "2.7", default-features = false }
 tar = "0.4"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "blocking", "rustls-tls"] }
@@ -69,5 +71,8 @@ operit-host-linux-native = { path = "../../hosts/linux", features = ["daemon"] }
 operit-host-macos-native = { path = "../../hosts/macos", features = ["daemon"] }
 
 # Match core and Flutter: hashing file and SQL snapshots must not use unoptimized SHA rounds.
+[profile.dev]
+debug = 1
+
 [profile.dev.package.sha2]
 opt-level = 2

@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 
 use crate::chat::config::SystemToolPrompts::SystemToolPrompts;
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
-use operit_tools::tools::climode::CliToolModeSupport::CliToolModeSupport;
 
 const TOOL_USAGE_GUIDELINES_EN: &str = r#"When calling a tool, the user will see your response, and then will automatically send the tool results back to you in a follow-up message.
 
@@ -44,7 +43,7 @@ const PACKAGE_SYSTEM_GUIDELINES_EN: &str = r#"PACKAGE SYSTEM
   </tool>
 - This will show you all the tools in the package and how to use them
 - Only after activating a package, you can use its tools directly
-- Package calls wait at most 20 seconds and return completed business results directly. Running work returns execution_id and continues in the background. Call package_wait to collect subsequent output and completion; has_more_output or a nonzero pending_execution_count requires further reads. Do not repeat the original operation to wait for it.
+- Package calls wait at most 20 seconds and return completed business results directly. Running work returns execution_id and continues in the background. Call package_wait for completion. Read extra output pages only if needed. Do not repeat the original operation to wait for it.
 - Operations in one response execute in order through actual completion, including after foreground expiry. Different response batches can overlap; package_wait reads progress independently of their operation queues."#;
 
 const PACKAGE_SYSTEM_GUIDELINES_CN: &str = r#"包系统：
@@ -55,7 +54,7 @@ const PACKAGE_SYSTEM_GUIDELINES_CN: &str = r#"包系统：
   </tool>
 - 这将显示包中的所有工具及其使用方法
 - 只有在激活包后，才能直接使用其工具
-- 包调用默认最多等待20秒，完成时直接返回业务结果。仍在运行时返回 execution_id，任务继续执行；使用 package_wait 收取后续输出与完成结果，has_more_output 或非零 pending_execution_count 表示仍需继续领取。不要重复执行原操作来等待。
+- 包调用默认最多等待20秒，完成时直接返回业务结果。仍在运行时返回 execution_id，任务继续执行。使用 package_wait 等待完成，按需读取后续输出分页。不要重复执行原操作来等待。
 - 同一次响应中的操作按实际完成顺序串行执行，前台超时不会放行后续操作；不同响应批次可以并行，package_wait 独立读取进度。"#;
 
 const PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN: &str = r#"PACKAGE SYSTEM
@@ -65,8 +64,7 @@ const PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN: &str = r#"PACKAGE SYSTEM
 - For package tools, call package_proxy:
   - Set tool_name to the actual package tool name (e.g. packageName:toolName)
   - Put target tool arguments in params as a JSON object
-  - Optional top-level timeout_ms controls foreground waiting from 0 to 20000 milliseconds (default 20000); it is separate from the package's arguments
-- Completed package calls return business results directly. Running work returns execution_id; use package_wait with that ID, or omit the ID to collect previous executions in this chat. has_more_output or a nonzero pending_execution_count means more reads are needed. Do not re-run an operation just to wait for its result.
+- Completed package calls return business results directly. Running work returns execution_id. Use package_wait with that ID for completion, or omit the ID to collect previous executions in this chat. Read extra output pages only if needed. Do not re-run an operation just to wait for its result.
 - Operations in one response execute in order through actual completion, including after foreground expiry. Different response batches can overlap; package_wait reads progress independently of their operation queues."#;
 
 const PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_CN: &str = r#"包系统：
@@ -76,8 +74,7 @@ const PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_CN: &str = r#"包系统：
 - 调用包工具请使用 package_proxy：
   - tool_name 填写真实工具名（例如 packageName:toolName）
   - 将目标工具参数放入 params（JSON对象）
-  - 顶层 timeout_ms 控制前台等待，0至20000毫秒，默认20000，与包内参数独立
-- 包调用完成时直接返回业务结果。running 表示后台仍在执行，并返回 execution_id；用 package_wait 和该 ID 收取后续输出与结果，省略 ID 可收取当前对话前面的执行。has_more_output 或非零 pending_execution_count 表示仍需继续领取。不要重复原操作来等待结果。
+- 包调用完成时直接返回业务结果。running 表示后台仍在执行，并返回 execution_id。用 package_wait 和该 ID 等待完成，省略 ID 可收取当前对话前面的执行。按需读取后续输出分页。不要重复原操作来等待结果。
 - 同一次响应中的操作按实际完成顺序串行执行，前台超时不会放行后续操作；不同响应批次可以并行，package_wait 独立读取进度。"#;
 
 pub const SYSTEM_PROMPT_TEMPLATE: &str = r#"BEGIN_SELF_INTRODUCTION_SECTION
@@ -119,11 +116,6 @@ ACTIVE_PACKAGES_SECTION
 
 AVAILABLE_TOOLS_SECTION"#;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ToolExposureMode {
-    FULL,
-    CLI,
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct PackageInfo {
@@ -149,6 +141,7 @@ pub struct TerminalPathMapping {
 #[derive(Clone, Debug)]
 pub struct SystemPromptOptions {
     pub chat_id: Option<String>,
+    pub prompt_function_type: Option<String>,
     pub workspace_path: Option<String>,
     pub output_path: Option<String>,
     pub workspace_folders: Vec<String>,
@@ -165,7 +158,6 @@ pub struct SystemPromptOptions {
     pub chat_model_has_direct_audio: bool,
     pub chat_model_has_direct_video: bool,
     pub use_tool_call_api: bool,
-    pub tool_exposure_mode: ToolExposureMode,
     pub tool_visibility: HashMap<String, bool>,
     pub enabled_packages: Vec<PackageInfo>,
     pub mcp_servers: Vec<PackageInfo>,
@@ -181,6 +173,7 @@ impl Default for SystemPromptOptions {
     fn default() -> Self {
         Self {
             chat_id: None,
+            prompt_function_type: None,
             workspace_path: None,
             output_path: None,
             workspace_folders: Vec::new(),
@@ -196,7 +189,7 @@ impl Default for SystemPromptOptions {
             chat_model_has_direct_audio: false,
             chat_model_has_direct_video: false,
             use_tool_call_api: false,
-            tool_exposure_mode: ToolExposureMode::FULL,
+
             tool_visibility: HashMap::new(),
             enabled_packages: Vec::new(),
             mcp_servers: Vec::new(),
@@ -226,9 +219,11 @@ impl SystemPromptConfig {
 
     #[allow(non_snake_case)]
     /// Stops prompt construction on a registered tool-policy failure.
-    pub async fn getSystemPrompt(options: SystemPromptOptions) -> Result<String, String> {
-        let package_system_visible = options.tool_exposure_mode == ToolExposureMode::FULL
-            && options.enable_tools
+    pub async fn getSystemPrompt(
+        prompt_hooks: &PromptHookRegistry,
+        options: SystemPromptOptions,
+    ) -> Result<String, String> {
+        let package_system_visible = options.enable_tools
             && options
                 .tool_visibility
                 .get("use_package")
@@ -292,10 +287,11 @@ impl SystemPromptConfig {
             .replace("WORKSPACE_GUIDELINES_SECTION", &workspace_guidelines);
 
         let available_tools =
-            if options.use_tool_call_api || options.tool_exposure_mode == ToolExposureMode::CLI {
+            if options.use_tool_call_api {
                 String::new()
             } else if options.use_english {
                 SystemToolPrompts::generateToolsPromptEnForHost(
+                    prompt_hooks,
                     options.chat_id.clone(),
                     options.has_image_recognition,
                     options.chat_model_has_direct_image,
@@ -311,6 +307,7 @@ impl SystemPromptConfig {
                 .await?
             } else {
                 SystemToolPrompts::generateToolsPromptCnForHost(
+                    prompt_hooks,
                     options.chat_id.clone(),
                     options.has_image_recognition,
                     options.chat_model_has_direct_image,
@@ -327,16 +324,7 @@ impl SystemPromptConfig {
             };
 
         if options.enable_tools {
-            if options.tool_exposure_mode == ToolExposureMode::CLI {
-                prompt = prompt
-                    .replace(
-                        "TOOL_USAGE_GUIDELINES_SECTION",
-                        &build_cli_mode_prompt(options.use_english),
-                    )
-                    .replace("PACKAGE_SYSTEM_GUIDELINES_SECTION", "")
-                    .replace("ACTIVE_PACKAGES_SECTION", "")
-                    .replace("AVAILABLE_TOOLS_SECTION", "");
-            } else if options.use_tool_call_api {
+            if options.use_tool_call_api {
                 let package_guidelines = if options.use_english {
                     PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN
                 } else {
@@ -391,7 +379,7 @@ impl SystemPromptConfig {
             prompt.push_str("\n\n");
             prompt.push_str(getAttachmentGuidelines(options.use_english));
             prompt.push_str("\n\n");
-            prompt.push_str(&getFileSyncGuidelines(options.use_english));
+            prompt.push_str(&getFileSyncGuidelines(options.use_english, options.workspace_path.as_deref().is_some_and(|path| !path.trim().is_empty())));
         }
 
         Ok(collapse_blank_lines(&prompt))
@@ -400,6 +388,7 @@ impl SystemPromptConfig {
     #[allow(non_snake_case)]
     /// Composes character instructions and plugin sections into the built-in system prompt.
     pub async fn getSystemPromptWithCustomPrompts(
+        prompt_hooks: std::sync::Arc<PromptHookRegistry>,
         options: SystemPromptWithCustomOptions,
     ) -> Result<String, String> {
         let mut metadata = HashMap::from([
@@ -407,6 +396,7 @@ impl SystemPromptConfig {
                 "workspacePath".to_string(),
                 json!(options.base.workspace_path),
             ),
+            ("outputPath".to_string(), json!(options.base.output_path)),
             (
                 "workspaceFolders".to_string(),
                 json!(options.base.workspace_folders),
@@ -464,22 +454,18 @@ impl SystemPromptConfig {
                 json!(options.base.use_tool_call_api),
             ),
             (
-                "toolExposureMode".to_string(),
-                json!(format!("{:?}", options.base.tool_exposure_mode)),
-            ),
-            (
                 "toolVisibility".to_string(),
                 json!(options.base.tool_visibility),
             ),
         ]);
         metadata.extend(options.base.hook_metadata.clone());
 
-        let before_context =
-            PromptHookRegistry::dispatchSystemPromptComposeHooks(PromptHookContext {
+        let before_context = prompt_hooks
+            .dispatchSystemPromptComposeHooks(PromptHookContext {
                 stage: "before_compose_system_prompt".to_string(),
                 chat_id: options.base.chat_id.clone(),
                 function_type: None,
-                prompt_function_type: None,
+                prompt_function_type: options.base.prompt_function_type.clone(),
                 use_english: Some(options.base.use_english),
                 raw_input: None,
                 processed_input: None,
@@ -495,20 +481,20 @@ impl SystemPromptConfig {
 
         let base_prompt = match before_context.system_prompt.clone() {
             Some(prompt) => prompt,
-            None => Self::getSystemPrompt(options.base.clone()).await?,
+            None => Self::getSystemPrompt(&prompt_hooks, options.base.clone()).await?,
         };
         let composed_prompt =
             Self::applyCustomPrompts(&base_prompt, &options.custom_intro_prompt);
-        let compose_context =
-            PromptHookRegistry::dispatchSystemPromptComposeHooks(PromptHookContext {
+        let compose_context = prompt_hooks
+            .dispatchSystemPromptComposeHooks(PromptHookContext {
                 stage: "compose_system_prompt_sections".to_string(),
                 system_prompt: Some(composed_prompt),
                 ..before_context
             })
             .await?;
         let after_compose_prompt = compose_context.system_prompt.clone().unwrap_or_default();
-        let after_context =
-            PromptHookRegistry::dispatchSystemPromptComposeHooks(PromptHookContext {
+        let after_context = prompt_hooks
+            .dispatchSystemPromptComposeHooks(PromptHookContext {
                 stage: "after_compose_system_prompt".to_string(),
                 system_prompt: Some(after_compose_prompt),
                 ..compose_context
@@ -546,15 +532,22 @@ fn buildWorkspaceRuleFileSection(
 #[allow(non_snake_case)]
 fn getAttachmentGuidelines(use_english: bool) -> &'static str {
     if use_english {
-        "ATTACHMENTS:\n- Attachment `path` is relative to `.`. File tools and terminal sessions use this same base. Read supplied relative attachment paths directly, including `..`; use embedded content directly.\n- Small attachments contain the file; large attachments use `.operit-ref.json` with the source `node_id` and VFS path.\n- Check the current node first. For a missing file, use `list_core_nodes` and access its source with file tools. For terminal access, use `switch_core` and the source Host's resolved path.\n- If the path is missing, use embedded content or request re-upload. For terminal startup errors, report the error and use file tools."
+        "ATTACHMENTS:\n- Attachment `path` is relative to `.`. File tools and terminal sessions use this same base. Read supplied relative attachment paths directly, including `..`; use embedded content directly.\n- Small attachments contain the file; large attachments use `.operit-ref.json` with the source `node_id` and VFS path.\n- Check the current node first. `source_path` is the exact node-qualified VFS address: pass it unchanged to `read_file` to read the source device, including images. File tools route across devices without `switch_core`; a different `node_id` alone does not mean the attachment is inaccessible. Use `list_core_nodes` to inspect source reachability. For terminal execution on that device, use `switch_core` and the source Host's resolved path.\n- Request re-upload only after an actual read fails and the source is unavailable. For terminal startup errors, report the error and use file tools."
     } else {
-        "附件：\n- 附件 `path` 相对于 `.`，文件工具与终端使用同一个基准。直接读取附件提供的相对路径，支持 `..`；内嵌内容直接使用。\n- 小附件保存文件本体；大附件通过 `.operit-ref.json` 记录来源 `node_id` 和 VFS 路径。\n- 先读取当前节点；文件缺失时，通过 `list_core_nodes` 检查来源并用文件工具读取。终端访问来源文件时，使用 `switch_core` 和来源 Host 解析的路径。\n- 路径缺失时使用内嵌内容或请求重新上传；终端启动失败时报告错误并使用文件工具。"
+        "附件：\n- 附件 `path` 相对于 `.`，文件工具与终端使用同一个基准。直接读取附件提供的相对路径，支持 `..`；内嵌内容直接使用。\n- 小附件保存文件本体；大附件通过 `.operit-ref.json` 记录来源 `node_id` 和 VFS 路径。\n- 先读取当前节点；`source_path` 是准确的节点限定 VFS 地址，将它原样传给 `read_file` 即可读取来源设备，图片也适用。文件工具跨设备读取不需要 `switch_core`，不能仅凭 `node_id` 不同就判断附件不可读。通过 `list_core_nodes` 检查来源可达性。需要在来源设备执行终端时，再使用 `switch_core` 和来源 Host 解析的路径。\n- 实际读取失败且来源不可用后才请求重新上传；终端启动失败时报告错误并使用文件工具。"
     }
 }
 
 /// Keeps sync policy instructions tied to the implementation's actual default schema.
 #[allow(non_snake_case)]
-fn getFileSyncGuidelines(use_english: bool) -> String {
+fn getFileSyncGuidelines(use_english: bool, has_workspace: bool) -> String {
+    if !has_workspace {
+        return if use_english {
+            "FILE SYNC: Small conversation outputs sync on demand after this device opts in; limits follow `.operit/sync.json`. Keep outputs small; do not install dependencies, clone repositories, build or download bulk data here. For project work, ask the user to create/bind a workspace and mount a local project folder first.".into()
+        } else {
+            "文件同步：小型对话产出在本机确认后按需同步，限额见 `.operit/sync.json`。保持产出轻量；禁止在此安装依赖、克隆仓库、编译或下载批量数据。项目任务须先引导用户创建或绑定工作区，并挂载本地项目文件夹。".into()
+        };
+    }
     let example = serde_json::to_string_pretty(&operit_store::FileSyncPolicy::FileSyncPolicy::default())
         .expect("The default file sync policy must serialize");
     let guidance = if use_english {
@@ -588,30 +581,45 @@ fn getWorkspaceGuidelines(
     workspace_rule_file: Option<&WorkspaceRuleFile>,
 ) -> String {
     let Some(workspace_path) = workspace_path.filter(|p| !p.trim().is_empty()) else {
-        let Some(output) = output_path else { return String::new(); };
         let text = if use_english {
-            "CONVERSATION OUTPUT DIRECTORY:\n- `.` is the conversation output area.\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links."
+            "CONVERSATION OUTPUT DIRECTORY:\n- No workspace is bound. `.` is the conversation output area. Keep it lightweight: documents, images and small standalone scripts only.\n- For a large project, repository, multi-file application or task requiring dependencies/builds, decline to create or run it here. Explicitly guide the user to create or select a workspace, bind this chat to it, then mount a local project folder. Small one-off outputs can proceed immediately.\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links."
         } else {
-            "对话产出目录：\n- `.` 是对话产出区域。\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。"
+            "对话产出目录：\n- 当前未绑定工作区；`.` 是对话产出区域。保持轻量，只存放文档、图片和小型独立脚本。\n- 对于大项目、代码仓库、多文件应用或需要安装依赖、编译的任务，拒绝在此创建或执行，并明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再挂载本地项目文件夹。小型一次性产出可直接完成。\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。"
         };
-        return format!("{text}\n\n{}", buildWorkspaceTerminalPathSection(terminal_path_mappings, output, use_english, true));
+        return match output_path {
+            Some(output) => format!("{text}\n\n{}", buildWorkspaceTerminalPathSection(terminal_path_mappings, output, use_english, true)),
+            None => text.into(),
+        };
     };
     let mut seen = std::collections::HashSet::new();
     let mounted_folders = std::iter::once(workspace_path)
         .chain(workspace_folders.iter().map(String::as_str))
         .filter(|folder| !folder.trim().is_empty())
-        .filter_map(|folder| operit_vfs::VfsPath::relativeFileToolPath(workspace_path, folder).ok())
-        .filter(|folder| seen.insert(folder.clone()))
-        .map(|folder| format!("- `{folder}`"))
+        .filter(|folder| seen.insert(folder.to_string()))
+        .map(|folder| {
+            let managed = operit_vfs::VfsPath::managedStoragePath(folder).is_some();
+            let label = match (managed, use_english) {
+                (true, true) => "synced storage: documents, images, small scripts only",
+                (true, false) => "同步存储：仅文档、图片、小脚本",
+                (false, true) => "external mount: project files, dependencies and build artifacts; not copied by file sync",
+                (false, false) => "外部挂载：项目、依赖、编译产物；不复制同步",
+            };
+            let address = if operit_vfs::VfsPath::splitNodePath(folder).is_some() {
+                folder.to_string()
+            } else {
+                operit_vfs::VfsPath::relativeFileToolPath(workspace_path, folder).unwrap_or_else(|_| folder.to_string())
+            };
+            format!("- `{address}` ({label})")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let base_guidelines = if use_english {
         format!(
-            "WORKSPACE:\n- `.` is the primary workspace. Folder paths:\n{mounted_folders}\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links. Use Host-resolved paths for terminal access to other mounts.\n- `nodeName:path` addresses another device. Files synchronize eventually; verify arrival before use."
+            "WORKSPACE:\n- `.` is the primary workspace. Folder paths:\n{mounted_folders}\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links. Use Host-resolved paths for terminal access to other mounts.\n- Use an external mount for repositories, large/multi-file projects, dependencies, bulk data and ALL build artifacts. The synced workspace body is only for documents, images and small standalone scripts. If no external mount is listed, ask the user to mount a local project folder before starting project work. Do not bypass this with temporary folders, symlinks, exclusions or larger sync limits.\n- `nodeName:path` addresses another device. Managed files synchronize eventually after this device opts in; verify arrival before use. External mounts address a specific device; use their exact address. Received file bodies are local and remain usable offline."
         )
     } else {
         format!(
-            "工作区：\n- `.` 是主工作区。文件夹路径：\n{mounted_folders}\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。终端访问其他挂载时使用 Host 解析的路径。\n- `nodeName:path` 指向其他设备。文件最终一致同步，使用前确认已到达。"
+            "工作区：\n- `.` 是主工作区。文件夹路径：\n{mounted_folders}\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。终端访问其他挂载时使用 Host 解析的路径。\n- 仓库、大型或多文件项目、依赖、批量数据和所有编译产物必须放在外部挂载目录。同步工作区本体只放文档、图片和小型独立脚本。未列出外部挂载时，先引导用户挂载本地项目文件夹，再开始项目工作；不能用临时目录、软链接、排除规则或调大同步限额绕过。\n- `nodeName:path` 指向其他设备。本机确认后，受管理文件最终一致同步，使用前确认已到达；外部挂载保留在所属设备，使用其准确地址访问。"
         )
     };
     let terminal_section = buildWorkspaceTerminalPathSection(terminal_path_mappings, workspace_path, use_english, false);
@@ -659,9 +667,6 @@ fn buildWorkspaceTerminalPathSection(
     format!("{header} (Host):\n{paths}\n- {guidance}")
 }
 
-fn build_cli_mode_prompt(use_english: bool) -> String {
-    CliToolModeSupport::buildCliModePrompt(use_english)
-}
 
 fn collapse_blank_lines(input: &str) -> String {
     let mut output = String::new();
@@ -685,6 +690,11 @@ fn collapse_blank_lines(input: &str) -> String {
 mod tests {
     use super::{PackageInfo, SystemPromptConfig, SystemPromptOptions};
 
+    /// Fresh empty registry per call: these tests assert built-in composition, not hook interplay.
+    fn empty_registry() -> crate::chat::hooks::PromptHookRegistry::PromptHookRegistry {
+        crate::chat::hooks::PromptHookRegistry::PromptHookRegistry::new()
+    }
+
     /// Creates package-enabled prompt options for one tool transport mode.
     fn packagePromptOptions(useToolCallApi: bool) -> SystemPromptOptions {
         SystemPromptOptions {
@@ -703,17 +713,13 @@ mod tests {
     async fn builtInPromptsIncludeCharacterInstructions() {
         let intro = "You are the selected character. Reply in this character's voice.";
         for use_english in [false, true] {
-            for (use_tool_call_api, tool_exposure_mode) in [
-                (false, super::ToolExposureMode::FULL),
-                (true, super::ToolExposureMode::FULL),
-                (false, super::ToolExposureMode::CLI),
-            ] {
+            for use_tool_call_api in [false, true] {
                 let prompt = SystemPromptConfig::getSystemPromptWithCustomPrompts(
+                    std::sync::Arc::new(empty_registry()),
                     super::SystemPromptWithCustomOptions {
                         base: SystemPromptOptions {
                             use_english,
                             use_tool_call_api,
-                            tool_exposure_mode,
                             ..SystemPromptOptions::default()
                         },
                         custom_intro_prompt: intro.into(),
@@ -728,7 +734,7 @@ mod tests {
     /// Verifies native tool-call prompts never advertise the text XML protocol.
     #[tokio::test(flavor = "current_thread")]
     async fn nativeToolCallPromptExcludesXmlToolSyntax() {
-        let prompt = SystemPromptConfig::getSystemPrompt(packagePromptOptions(true)).await.expect("Tool-prompt policies must succeed in this test");
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), packagePromptOptions(true)).await.expect("Tool-prompt policies must succeed in this test");
 
         assert!(prompt.contains("call the use_package function"));
         assert!(!prompt.contains("<tool"));
@@ -740,7 +746,7 @@ mod tests {
         for english in [true, false] {
             let mut options = packagePromptOptions(true);
             options.use_english = english;
-            let prompt = SystemPromptConfig::getSystemPrompt(options).await.unwrap();
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
             assert!(prompt.contains("JSON"));
             assert!(!prompt.contains("YAML"));
         }
@@ -749,7 +755,7 @@ mod tests {
     /// Verifies text-protocol prompts retain the XML package invocation syntax.
     #[tokio::test(flavor = "current_thread")]
     async fn xmlToolPromptIncludesPackageInvocationSyntax() {
-        let prompt = SystemPromptConfig::getSystemPrompt(packagePromptOptions(false)).await.expect("Tool-prompt policies must succeed in this test");
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), packagePromptOptions(false)).await.expect("Tool-prompt policies must succeed in this test");
 
         assert!(prompt.contains("<tool name=\"use_package\">"));
         assert!(prompt.contains("<param name=\"package_name\">"));
@@ -758,12 +764,14 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn attachment_origin_guidelines_are_visible_without_a_workspace_in_both_languages() {
         for use_english in [true, false] {
-            let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                 use_english,
                 ..SystemPromptOptions::default()
             })
             .await.expect("Tool-prompt policies must succeed in this test");
             assert!(prompt.contains("node_id"));
+            assert!(prompt.contains("source_path"));
+            assert!(prompt.contains("read_file"));
             assert!(prompt.contains("switch_core"));
             assert!(prompt.contains(".operit/sync.json"));
             assert!(prompt.contains(".operit-ref.json"));
@@ -780,7 +788,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn workspace_prompt_explains_sync_and_external_mount_boundaries() {
         for use_english in [true, false] {
-            let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                 use_english,
                 workspace_path: Some("/operitapp/workspaces/test".into()),
                 ..SystemPromptOptions::default()
@@ -804,12 +812,18 @@ mod tests {
         let defaults = serde_json::to_string_pretty(&operit_store::FileSyncPolicy::FileSyncPolicy::default()).unwrap();
         for use_english in [true, false] {
             for workspace in [None, Some("/operitapp/workspaces/project".to_string())] {
-                let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+                let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                     use_english,
-                    workspace_path: workspace,
+                    workspace_path: workspace.clone(),
                     output_path: Some("/operitapp/outputs/family".into()),
                     ..SystemPromptOptions::default()
                 }).await.unwrap();
+                if workspace.is_none() {
+                    assert!(!prompt.contains(&format!("```json\n{defaults}\n```")));
+                    assert!(prompt.contains(if use_english { "decline to create or run it here" } else { "拒绝在此创建或执行" }));
+                    assert!(prompt.contains(if use_english { "Explicitly guide the user to create or select a workspace, bind this chat to it, then mount a local project folder" } else { "明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再挂载本地项目文件夹" }));
+                    continue;
+                }
                 assert!(prompt.contains(&format!("```json\n{defaults}\n```")));
                 for field in ["version", "ignoreFiles", "exclude", "maxFileBytes", "maxTotalBytes"] {
                     assert!(prompt.contains(field), "missing policy field {field}");
@@ -828,7 +842,7 @@ mod tests {
     /// Verifies every mounted workspace folder is exposed in the model prompt.
     #[tokio::test(flavor = "current_thread")]
     async fn workspacePromptListsAllMountedFolders() {
-        let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
             use_english: true,
             workspace_path: Some("/operitapp/workspaces/test".to_string()),
             workspace_folders: vec![
@@ -841,6 +855,9 @@ mod tests {
 
         assert!(prompt.contains("`.` is the primary workspace"));
         assert!(prompt.contains("../../../virtual/windows/d/Code/stm32"));
+        assert!(prompt.contains("external mount: project files, dependencies and build artifacts; not copied by file sync"));
+        assert!(prompt.contains("synced storage: documents, images, small scripts only"));
+        assert!(prompt.contains("If no external mount is listed"));
         assert!(prompt.contains("Use relative paths for attachments, outputs and Markdown"));
         assert!(!prompt.contains("/operitapp/workspaces/test"));
         assert!(!prompt.contains("not in file-tool path parameters"));
@@ -870,25 +887,35 @@ mod tests {
         }
     }
 
+    /// Retains remote folder identities while showing local siblings relative to the primary root.
     #[tokio::test(flavor = "current_thread")]
-    async fn workspacePromptIncludesTerminalMappingsInBothLanguagesAndToolModes() {
+    async fn remoteWorkspaceFoldersRemainVisible() {
         for use_english in [false, true] {
-            for mode in [super::ToolExposureMode::FULL, super::ToolExposureMode::CLI] {
-                for use_tool_call_api in [false, true] {
-                    let mut options = workspacePromptOptions(use_english);
-                    options.tool_exposure_mode = mode.clone();
-                    options.use_tool_call_api = use_tool_call_api;
-                    let prompt = SystemPromptConfig::getSystemPrompt(options).await.expect("Tool-prompt policies must succeed in this test");
-                    assert!(prompt.contains("`native/shell`: `.`"));
-                    assert!(prompt.contains("/Users/test/My Projects/library"));
-                    assert!(prompt.contains(if use_english {
-                    assert_eq!(prompt.matches("`native/shell`: `.`").count(), 1);
-                    assert!(!prompt.contains("WORKSPACE_GUIDELINES_SECTION"));
-                        "Each selected Host starts its sessions at `.`"
-                    } else {
-                        "所选 Host 从 `.` 启动终端"
-                    }));
-                }
+            let mut options = workspacePromptOptions(use_english);
+            options.workspace_folders.push("core-remote://operitapp/workspaces/shared".into());
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
+            assert!(prompt.contains("- `core-remote://operitapp/workspaces/shared`"));
+            assert!(prompt.contains("- `../library`"));
+        }
+    }
+
+    /// Retains terminal mappings across languages and tool-call protocols.
+    #[tokio::test(flavor = "current_thread")]
+    async fn workspacePromptIncludesTerminalMappingsInBothLanguagesAndProtocols() {
+        for use_english in [false, true] {
+            for use_tool_call_api in [false, true] {
+                let mut options = workspacePromptOptions(use_english);
+                options.use_tool_call_api = use_tool_call_api;
+                let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.expect("Tool-prompt policies must succeed in this test");
+                assert!(prompt.contains("`native/shell`: `.`"));
+                assert_eq!(prompt.matches("`native/shell`: `.`").count(), 1);
+                assert!(!prompt.contains("WORKSPACE_GUIDELINES_SECTION"));
+                assert!(prompt.contains("/Users/test/My Projects/library"));
+                assert!(prompt.contains(if use_english {
+                    "Each selected Host starts its sessions at `.`"
+                } else {
+                    "所选 Host 从 `.` 启动终端"
+                }));
             }
         }
     }
@@ -898,13 +925,13 @@ mod tests {
     async fn workspacePromptOmitsPathsWhenToolsAreDisabledOrWorkspaceIsUnbound() {
         let mut options = workspacePromptOptions(true);
         options.enable_tools = false;
-        assert!(!SystemPromptConfig::getSystemPrompt(options)
+        assert!(!SystemPromptConfig::getSystemPrompt(&empty_registry(), options)
             .await.expect("Tool-prompt policies must succeed in this test")
             .contains("/Users/test/My Projects"));
         for path in [None, Some(" ".into())] {
             let mut options = workspacePromptOptions(true);
             options.workspace_path = path;
-            assert!(!SystemPromptConfig::getSystemPrompt(options)
+            assert!(!SystemPromptConfig::getSystemPrompt(&empty_registry(), options)
                 .await.expect("Tool-prompt policies must succeed in this test")
                 .contains("TERMINAL WORKSPACE PATHS"));
         }
@@ -915,17 +942,12 @@ mod tests {
     async fn chat_file_prompt_uses_the_same_relative_base_without_attachment_searches() {
         for use_english in [false, true] {
             for workspace_path in [None, Some("/operitapp/workspaces/project".to_string())] {
-                for (use_tool_call_api, tool_exposure_mode) in [
-                    (false, super::ToolExposureMode::FULL),
-                    (true, super::ToolExposureMode::FULL),
-                    (false, super::ToolExposureMode::CLI),
-                ] {
-                    let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+                for use_tool_call_api in [false, true] {
+                    let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                         use_english,
                         workspace_path: workspace_path.clone(),
                         output_path: Some("/operitapp/outputs/family".into()),
                         use_tool_call_api,
-                        tool_exposure_mode: tool_exposure_mode.clone(),
                         ..SystemPromptOptions::default()
                     }).await.expect("Tool-prompt policies must succeed in this test");
                     assert!(prompt.contains(if use_english {
@@ -956,7 +978,7 @@ mod tests {
     async fn workspacePromptDoesNotGuessUnresolvedTerminalPaths() {
         let mut options = workspacePromptOptions(true);
         options.terminal_path_mappings.clear();
-        let prompt = SystemPromptConfig::getSystemPrompt(options).await.expect("Tool-prompt policies must succeed in this test");
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.expect("Tool-prompt policies must succeed in this test");
         assert!(prompt.contains("terminal mapping is unavailable"));
         assert!(!prompt.contains("Terminal absolute path:"));
     }
@@ -969,7 +991,7 @@ mod tests {
             super::TerminalPathMapping { terminal: "guest".into(), terminal_type: "bash".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Ok("/guest/custom/project".into()) },
             super::TerminalPathMapping { terminal: "unavailable".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Err("Document mounts cannot be terminal directories".into()) },
         ];
-        let prompt = SystemPromptConfig::getSystemPrompt(options).await.unwrap();
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
         assert!(prompt.contains("`native/shell`: `.`"));
         assert!(prompt.contains("`guest/bash`: `.`"));
         assert!(prompt.contains("Document mounts cannot be terminal directories"));
@@ -981,7 +1003,7 @@ mod tests {
     async fn workspacePromptIncludesHostDrivePathsWithoutRewritingThem() {
         let mut options = workspacePromptOptions(true);
         options.terminal_path_mappings[1].path = Ok("D:/My Projects/library".into());
-        let prompt = SystemPromptConfig::getSystemPrompt(options).await.unwrap();
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
         assert!(prompt.contains("`../library` → `D:/My Projects/library`"));
     }
 
@@ -1018,15 +1040,15 @@ mod tests {
         use crate::chat::hooks::PromptHookRegistry::PromptHookRegistry;
         for use_english in [false, true] {
             let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            PromptHookRegistry::registerToolPromptComposeHook(std::sync::Arc::new(LanguageHookProbe {
+            let prompt_hooks = std::sync::Arc::new(PromptHookRegistry::new());
+            prompt_hooks.registerToolPromptComposeHook(std::sync::Arc::new(LanguageHookProbe {
                 expected: use_english, events: events.clone(),
             }));
-            let result = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let result = SystemPromptConfig::getSystemPrompt(&prompt_hooks, SystemPromptOptions {
                 chat_id: Some("selected-language-test".into()),
                 use_english,
                 ..SystemPromptOptions::default()
             }).await;
-            PromptHookRegistry::unregisterToolPromptComposeHook("test.system-prompt.selected-language");
             result.expect("Only the selected language may run tool-prompt policies");
             assert_eq!(*events.lock().unwrap(), [
                 "build_tool_prompt", "before_compose_tool_prompt",
@@ -1038,7 +1060,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn unbound_output_directory_uses_a_concise_relative_base() {
         for use_english in [true, false] {
-            let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                 use_english, output_path: Some("/operitapp/outputs/family".into()),
                 ..SystemPromptOptions::default()
             }).await.unwrap();

@@ -2,6 +2,7 @@ use crate::PluginExtensions::{decodePluginExtensions, encodePluginExtensions};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::sqliteParams;
+use operit_host_api::RuntimeStorageHost;
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 use crate::SqliteStore::{
     SqliteRow, SqliteRowGet, SqliteStore, SqliteStoreError, SqliteTransaction, SqliteValue,
@@ -82,8 +83,9 @@ pub struct SqlChatSyncStore {
 }
 
 impl SqlChatSyncStore {
-    /// Creates a SQL chat sync store for a database and runtime path set.
-    pub fn new(
+    /// Creates a SQL chat sync store recording through an explicit runtime storage host.
+    pub fn newWithStorage(
+        storageHost: std::sync::Arc<dyn RuntimeStorageHost>,
         paths: RuntimeStorePaths,
         database: &AppDatabase,
     ) -> Result<Self, SqlChatSyncStoreError> {
@@ -102,19 +104,13 @@ impl SqlChatSyncStore {
             }
             Ok(())
         })?;
-        let syncOperationStore = SyncOperationStore::native(paths);
+        let syncOperationStore = SyncOperationStore::new(storageHost, crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir()));
         let deviceId = syncOperationStore.localDeviceId()?;
         Ok(Self {
             store: database.store().clone(),
             syncOperationStore,
             originDeviceId: format!("{deviceId}:sql"),
         })
-    }
-
-    /// Creates a sync store from the default database and runtime paths.
-    pub fn default() -> Result<Self, SqlChatSyncStoreError> {
-        let database = AppDatabase::default()?;
-        Self::new(RuntimeStorePaths::default(), &database)
     }
 
     fn dataset(&self) -> crate::Transaction::SqlDataset<'_> {

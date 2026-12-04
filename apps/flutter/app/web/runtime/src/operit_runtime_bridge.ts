@@ -1,6 +1,8 @@
 import { createTerminal9p } from "./terminal_9p.js";
 import { createBrowserJavaScriptHost } from "./operit_javascript_runtime.js";
 import { createBrowserHttpStreamHost } from "./browser_http_stream.js";
+import { createBrowserIceHost } from "./browser_ice.js";
+import { createBrowserIceClient } from "./browser_ice_client.js";
 import { openBrowserFile } from "./browser_file_open.js";
 import { captureBrowserScreen, readBrowserLocation, recognizeBrowserText, requireBrowserSharedMemory,
   type BrowserOcrEngine } from "./browser_system_capabilities.js";
@@ -450,6 +452,8 @@ interface V86Module {
 type LinuxVmSessionState = "starting" | "running" | "failed" | "closed";
 
 interface LinuxVmSession {
+  launch: { directory: string; command: string | null } | null;
+  processRecord: number[];
   readonly id: string;
   emulator: V86StarterInstance | null;
   state: LinuxVmSessionState;
@@ -458,6 +462,7 @@ interface LinuxVmSession {
   cols: number;
   output: Uint8Array;
   outputLength: number;
+  outputWaiters: Set<Int32Array>;
   inputQueue: Uint8Array[];
   startupText: string;
   lastDownloadProgress: string | null;
@@ -515,6 +520,7 @@ interface RuntimeGlobals {
   __OPERIT_MODEL_INSTALL_WORKER__?: boolean;
   __OPERIT_RUNTIME_WORKER__?: boolean;
   __operitRuntime?: RuntimeBridge;
+  __operitDecodedRuntime?: { invoke(operation: RuntimeWorkerCoreRequest["operation"], payload: unknown, onEvent?: (event: unknown) => void): Promise<unknown> };
   __operitRuntimeWorkerEnsureStorage?: () => Promise<void>;
   __operitRuntimeWorkerStorage?: RuntimeWorkerStorageBridge;
   __operitRuntimeWorkerArchiveStaging?: RuntimeWorkerArchiveStagingBridge;
@@ -573,7 +579,7 @@ interface RuntimeWorkerCoreRequest {
   type: "coreRequest";
   id: number;
   operation: "call" | "controlCall" | "emitRuntimeEvent" | "pushOpen" | "pushItem" | "pushClose" | "watchSnapshot" | "watchStream" | "closeWatchStream";
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
 }
 
 interface RuntimeWorkerCoreResult {
@@ -612,13 +618,13 @@ interface RuntimeWorkerHostPayload {
 }
 
 interface RuntimeWorkerPendingRequest {
-  resolve(response: Uint8Array): void;
+  resolve(response: { response: Uint8Array; decoded: unknown }): void;
   reject(error: Error): void;
 }
 
 interface RuntimeWorkerPendingCommand {
   operation: RuntimeWorkerCoreRequest["operation"];
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
 }
 
 interface RuntimeWorkerLeaderRequest {
@@ -626,14 +632,14 @@ interface RuntimeWorkerLeaderRequest {
   clientId: string;
   clientRequestId: number;
   operation: RuntimeWorkerCoreRequest["operation"];
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
 }
 
 interface RuntimeWorkerLeaderRequestRoute {
   clientId: string;
   clientRequestId: number;
   operation: RuntimeWorkerCoreRequest["operation"];
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
   disconnected: boolean;
 }
 
@@ -648,7 +654,8 @@ interface RuntimeWorkerLeaderMessage {
   clientId?: string;
   clientRequestId?: number;
   operation?: RuntimeWorkerCoreRequest["operation"];
-  payload?: Uint8Array | string | SharedArrayBuffer;
+  payload?: Uint8Array | string | SharedArrayBuffer | { linkValue: unknown };
+  decoded?: unknown;
   response?: Uint8Array;
   event?: Uint8Array;
   message?: unknown;
@@ -3491,6 +3498,16 @@ self.onmessage = (event) => {
     }
     session.output.set(bytes, session.outputLength);
     session.outputLength = requiredLength;
+    notifyLinuxVmOutput(session);
+  }
+
+  /** Wakes output readers only after bytes or a terminal state change is visible. */
+  function notifyLinuxVmOutput(session: LinuxVmSession): void {
+    for (const header of session.outputWaiters) {
+      Atomics.store(header, 0, 1);
+      Atomics.notify(header, 0);
+    }
+    session.outputWaiters.clear();
   }
 
   /** Appends one command-output byte while enforcing the terminal output limit. */
@@ -3802,6 +3819,7 @@ self.onmessage = (event) => {
     finishLinuxVmProgress(session, null);
     session.state = "failed";
     session.exitCode = 1;
+    notifyLinuxVmOutput(session);
     rejectLinuxVmCommands(session, error);
     const message = error instanceof Error ? error.message : String(error);
     const output = textEncoder.encode(`\r\n[Linux VM failed: ${message}]\r\n`);
@@ -3827,6 +3845,25 @@ self.onmessage = (event) => {
     session.inputQueue = [];
   }
 
+  /** Consumes only the guest relay's process-exit record, independently of shell prompts. */
+  function consumeLinuxVmProcessRecord(session: LinuxVmSession, byte: number): boolean {
+    const prefix = textEncoder.encode(`\x1b]1337;OPERIT_PROCESS_EXIT;${session.id};`);
+    if (session.processRecord.length === 0 && byte !== 27) return false;
+    session.processRecord.push(byte);
+    const index = session.processRecord.length - 1;
+    if (index < prefix.length && byte !== prefix[index] || session.processRecord.length > prefix.length + 16) {
+      appendLinuxVmOutput(session, Uint8Array.from(session.processRecord));
+      session.processRecord = [];
+    } else if (byte === 7 && session.processRecord.length > prefix.length) {
+      const text = textDecoder.decode(Uint8Array.from(session.processRecord.slice(prefix.length, -1)));
+      session.processRecord = [];
+      if (!/^\d+$/.test(text)) { failLinuxVmSession(session, new Error("Invalid guest process exit record")); return true; }
+      session.exitCode = Number(text);
+      notifyLinuxVmOutput(session);
+    }
+    return true;
+  }
+
   /** Starts the v86 Linux guest and connects its virtual serial console to one terminal session. */
   async function startLinuxVm(session: LinuxVmSession): Promise<void> {
     try {
@@ -3838,7 +3875,18 @@ self.onmessage = (event) => {
       }
       renderLinuxVmProgress(session, "Downloading runtime");
       const emulator = new module.V86({
-        filesystem: { handle9p: createTerminal9p({ call: callTerminalFilesystem }) },
+        filesystem: { handle9p: createTerminal9p({ async call(method, args) {
+          if (session.launch && args[0] === ".__operit_terminal_launch") {
+            const quote = (value: string): string => "'" + value.replace(/'/g, "'\\''") + "'";
+            const script = textEncoder.encode(`cd -- ${quote(session.launch.directory)} || exit
+exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.launch.command)}
+`);
+            if (method === "stat") return {isDirectory:false,size:script.length};
+            if (method === "read") return script.slice(Number(args[1]), Number(args[1]) + Number(args[2]));
+            throw new Error("Terminal launch file is read-only");
+          }
+          return callTerminalFilesystem(method, args);
+        } }) },
         wasm_path: v86AssetUrl("v86.wasm"),
         memory_size: 512 * 1024 * 1024,
         vga_memory_size: 2 * 1024 * 1024,
@@ -3846,7 +3894,7 @@ self.onmessage = (event) => {
         vga_bios: { url: v86AssetUrl("vgabios.bin") },
         bzimage: { url: v86RuntimeAssetUrl("operit-runtime-bzimage.bin") },
         initrd: { url: v86RuntimeAssetUrl("operit-runtime-initrd.cpio.gz") },
-        cmdline: `console=ttyS0 operit.mode=terminal operit.rows=${session.rows} operit.cols=${session.cols} tsc=reliable mitigations=off random.trust_cpu=on`,
+        cmdline: `console=ttyS0 operit.mode=terminal operit.rows=${session.rows} operit.cols=${session.cols}${session.launch ? ` operit.launch=${session.id}` : ""} tsc=reliable mitigations=off random.trust_cpu=on`,
         autostart: true,
         disable_keyboard: true,
         disable_mouse: true,
@@ -3857,6 +3905,7 @@ self.onmessage = (event) => {
         if (typeof value === "number" && session.state !== "closed") {
           const byte = value & 0xff;
           finishLinuxVmProgress(session, "Starting Linux");
+          if (session.launch && consumeLinuxVmProcessRecord(session, byte)) return;
           const activeCommand = session.activeCommand;
           if (activeCommand === null) {
             appendLinuxVmOutput(session, Uint8Array.of(byte));
@@ -3865,7 +3914,9 @@ self.onmessage = (event) => {
           }
           if (session.state === "starting") {
             session.startupText = `${session.startupText}${String.fromCharCode(byte)}`.slice(-128);
-            if (session.startupText.includes("OPERIT_TERMINAL_READY")) {
+            if (session.launch && session.startupText.endsWith("OPERIT_TERMINAL_READY\x07")) {
+              failLinuxVmSession(session, new Error("Browser terminal runtime must be updated for process-owned sessions"));
+            } else if (session.startupText.endsWith(session.launch ? "OPERIT_PROCESS_READY\x07" : "OPERIT_TERMINAL_READY\x07")) {
               markLinuxVmReady(session);
             }
           }
@@ -3886,7 +3937,8 @@ self.onmessage = (event) => {
       emulator.add_listener("emulator-stopped", () => {
         if (session.state !== "closed" && session.state !== "failed") {
           session.state = "closed";
-          session.exitCode = 0;
+          session.exitCode ??= 1;
+          notifyLinuxVmOutput(session);
           rejectLinuxVmCommands(session, new Error(`Linux VM terminal stopped: ${session.id}`));
         }
       });
@@ -3899,7 +3951,7 @@ self.onmessage = (event) => {
   }
 
   /** Allocates one browser-local Linux VM terminal session and begins guest boot. */
-  function startLinuxVmSession(sessionId: string, rows: number, cols: number): void {
+  function startLinuxVmSession(sessionId: string, rows: number, cols: number, launch: LinuxVmSession["launch"] = null): void {
     if (linuxVmSessions.has(sessionId)) {
       throw new Error(`Linux VM terminal session already exists: ${sessionId}`);
     }
@@ -3915,6 +3967,7 @@ self.onmessage = (event) => {
       cols,
       output: new Uint8Array(4096),
       outputLength: 0,
+      outputWaiters: new Set(),
       inputQueue: [],
       startupText: "",
       lastDownloadProgress: null,
@@ -3924,6 +3977,8 @@ self.onmessage = (event) => {
       managedExecution: null,
       screen: [],
       workingDir: "/",
+      launch,
+      processRecord: [],
     };
     linuxVmSessions.set(sessionId, session);
     void startLinuxVm(session);
@@ -3979,6 +4034,7 @@ self.onmessage = (event) => {
   function closeLinuxVmPty(sessionId: string): void {
     const session = linuxVmSession(sessionId);
     session.state = "closed";
+    notifyLinuxVmOutput(session);
     rejectLinuxVmCommands(session, new Error(`Linux VM terminal closed: ${sessionId}`));
     linuxVmSessions.delete(sessionId);
     if (session.emulator !== null) {
@@ -4021,6 +4077,8 @@ self.onmessage = (event) => {
   installWebLocalInferenceTestApi();
 
   runtimeGlobal.__operitHost = {
+    ice: registerMainHostModule(createBrowserIceHost()),
+    iceClient: registerWorkerHostModule(createBrowserIceClient()),
     javaScriptRuntime: registerMainHostModule(createBrowserJavaScriptHost()),
     terminal: registerMainHostModule({
       /** Starts one browser-local Linux VM terminal session. */
@@ -4037,9 +4095,30 @@ self.onmessage = (event) => {
           throw error;
         }
       },
+      /** Boots one guest whose first PTY child executes the complete launch script. */
+      openProcess(sessionId: string, directory: string, command: string | null): void {
+        if (!directory.startsWith("/") || directory.includes("\0") || command?.includes("\0")) throw new Error("Invalid terminal process launch");
+        startLinuxVmSession(sessionId, 24, 80, {directory, command});
+      },
       /** Drains raw virtual serial bytes from one browser-local Linux VM terminal. */
       readPty(sessionId: string): Uint8Array {
         return readLinuxVmPty(sessionId);
+      },
+      /** Arms one worker-owned output notification, including already buffered bytes and EOF. */
+      armPtyOutput(sessionId: string, signal: SharedArrayBuffer): void {
+        const session = linuxVmSession(sessionId);
+        const header = new Int32Array(signal);
+        if (header.length !== 1) throw new Error("Invalid terminal output signal");
+        session.outputWaiters.add(header);
+        if (session.outputLength > 0 || session.exitCode !== null || session.state === "closed" || session.state === "failed") {
+          notifyLinuxVmOutput(session);
+        }
+      },
+      /** Drains binary output before returning the final EOF event. */
+      readPtyEvent(sessionId: string): Uint8Array | null {
+        const session = linuxVmSession(sessionId);
+        if (session.outputLength > 0) return readLinuxVmPty(sessionId);
+        return session.exitCode !== null || session.state === "closed" || session.state === "failed" ? null : new Uint8Array(0);
       },
       /** Writes raw terminal bytes into one browser-local Linux VM terminal. */
       writePty(sessionId: string, data: Uint8Array): number {
@@ -4086,7 +4165,7 @@ self.onmessage = (event) => {
       /** Exposes current session activity and retained visible output independently of PTY drains. */
       sessionState(sessionId: string) {
         const session = linuxVmSession(sessionId);
-        return { commandRunning: session.activeCommand !== null || session.pendingCommands.length > 0,
+        return { commandRunning: session.launch ? session.exitCode === null : session.activeCommand !== null || session.pendingCommands.length > 0,
           workingDir: session.workingDir, content: textDecoder.decode(Uint8Array.from(session.screen)) };
       },
       /** Records terminal dimensions requested for one browser-local Linux VM terminal. */
@@ -4443,6 +4522,21 @@ self.onmessage = (event) => {
       rename(source: string, target: string) {
         copyFileSystemEntry(source, target, true);
         storageDelete(filePrefix, source, true); deleteFileDirectory(source, true);
+      },
+    }),
+    bundledResources: registerWorkerHostModule({
+      /** Reads a packaged Flutter asset in the Core worker without preloading every package. */
+      read(key: string): Uint8Array {
+        if (!isRuntimeWorker()) throw new Error("Bundled resources require the Core worker");
+        if (!key || key.split("/").some(part => !part || part === "." || part === "..") || /[\\:\u0000]/.test(key)) {
+          throw new Error("Invalid bundled resource key");
+        }
+        const request = new XMLHttpRequest();
+        request.open("GET", new URL(`../assets/${key}`, import.meta.url).href, false);
+        request.responseType = "arraybuffer";
+        request.send();
+        if (request.status !== 200) throw new Error(`Bundled resource read failed: ${key} (${request.status})`);
+        return new Uint8Array(request.response as ArrayBuffer);
       },
     }),
     fileSystem: registerWorkerHostModule({
@@ -5264,7 +5358,7 @@ self.onmessage = (event) => {
     let nextRuntimeRequestId = 0;
     const pendingRequests = new Map<number, RuntimeWorkerPendingRequest>();
     const pendingCommands = new Map<number, RuntimeWorkerPendingCommand>();
-    const watchCallbacks = new Map<number, (event: Uint8Array) => void>();
+    const watchCallbacks = new Map<number, (event: Uint8Array, decoded: unknown) => void>();
     const watchSubscriptions = new Map<string, number>();
     const hostPayloads = new Map<number, Uint8Array>();
     const leaderRequests = new Map<number, RuntimeWorkerLeaderRequestRoute>();
@@ -5449,7 +5543,7 @@ self.onmessage = (event) => {
         return;
       }
       if (message.type === "coreResult" && route.operation === "watchStream") {
-        const subscriptionId = watchSubscriptionId(message.response);
+        const subscriptionId = watchSubscriptionId(message.decoded);
         if (route.disconnected) {
           if (subscriptionId !== null) {
             closeDisconnectedWatch(route.clientId, subscriptionId);
@@ -5535,7 +5629,7 @@ self.onmessage = (event) => {
         if (pending !== undefined) {
           pendingRequests.delete(message.id);
           pendingCommands.delete(message.id);
-          pending.resolve(Uint8Array.from(message.response));
+          pending.resolve({ response: message.response, decoded: message.decoded });
         }
         return;
       }
@@ -5550,7 +5644,7 @@ self.onmessage = (event) => {
         return;
       }
       if (message.type === "coreWatchEvent" && typeof message.id === "number" && message.event instanceof Uint8Array) {
-        watchCallbacks.get(message.id)?.(Uint8Array.from(message.event));
+        watchCallbacks.get(message.id)?.(message.event, message.decoded);
         return;
       }
       if (message.type === "hostCall") {
@@ -5565,9 +5659,9 @@ self.onmessage = (event) => {
     /** Sends one Core command through the origin-wide runtime owner and retains its request identity. */
     function request(
       operation: RuntimeWorkerCoreRequest["operation"],
-      payload: Uint8Array | string,
-      onWatchEvent?: (event: Uint8Array) => void,
-    ): Promise<{ id: number; response: Uint8Array }> {
+      payload: Uint8Array | string | { linkValue: unknown },
+      onWatchEvent?: (event: Uint8Array, decoded: unknown) => void,
+    ): Promise<{ id: number; response: Uint8Array; decoded: unknown }> {
       if (runtimeFailure !== null) {
         return Promise.reject(runtimeFailure);
       }
@@ -5575,7 +5669,7 @@ self.onmessage = (event) => {
         return Promise.reject(new Error("runtime page coordinator is closed"));
       }
       const id = ++nextRequestId;
-      const response = new Promise<Uint8Array>((resolve, reject) => {
+      const response = new Promise<{ response: Uint8Array; decoded: unknown }>((resolve, reject) => {
         pendingRequests.set(id, { resolve, reject });
       });
       pendingCommands.set(id, { operation, payload });
@@ -5583,7 +5677,7 @@ self.onmessage = (event) => {
         watchCallbacks.set(id, onWatchEvent);
       }
       forwardPendingRequest(id, { operation, payload });
-      return response.then(value => ({ id, response: value }));
+      return response.then(value => ({ id, ...value }));
     }
 
     /** Removes a callback after a watch stream has been explicitly closed. */
@@ -5764,19 +5858,31 @@ self.onmessage = (event) => {
         typeof request.clientId === "string" &&
         typeof request.clientRequestId === "number" &&
         typeof request.operation === "string" &&
-        (request.payload instanceof Uint8Array || typeof request.payload === "string");
+        (request.payload instanceof Uint8Array || typeof request.payload === "string" ||
+          (typeof request.payload === "object" && request.payload !== null && "linkValue" in request.payload));
     }
 
-    /** Decodes a successful Watch subscription response emitted by the Core protocol. */
-    function watchSubscriptionId(response: Uint8Array | undefined): string | null {
-      if (response === undefined) {
-        return null;
-      }
-      const decoded = MessagePack.decode(response);
-      return Array.isArray(decoded) && decoded.length === 2 && decoded[0] === 0 && typeof decoded[1] === "string"
-        ? decoded[1]
-        : null;
+    /** Reads the worker-decoded standard Link result without binary work on the page. */
+    function watchSubscriptionId(decoded: unknown): string | null {
+      return typeof decoded === "object" && decoded !== null && "Ok" in decoded && typeof decoded.Ok === "string"
+        ? decoded.Ok : null;
     }
+
+    runtimeGlobal.__operitDecodedRuntime = {
+      /** Keeps protocol encoding and decoding in the existing runtime worker. */
+      async invoke(operation, payload, onEvent): Promise<unknown> {
+        const argument = operation === "pushClose" || operation === "closeWatchStream"
+          ? payload as string : { linkValue: payload };
+        const result = await request(operation, argument,
+          onEvent === undefined ? undefined : (_bytes, decoded) => onEvent(decoded));
+        if (operation === "watchStream") {
+          const subscriptionId = watchSubscriptionId(result.decoded);
+          if (subscriptionId !== null) watchSubscriptions.set(subscriptionId, result.id);
+        }
+        if (operation === "closeWatchStream") forgetWatchSubscription(payload as string);
+        return result.decoded;
+      },
+    };
 
     runtimeGlobal.__operitRuntime = {
       /** Returns the browser Host's default logical storage roots. */
@@ -5830,7 +5936,7 @@ self.onmessage = (event) => {
         onEvent: (event: Uint8Array) => void,
       ): Promise<Uint8Array> {
         const result = await request("watchStream", requestBytes, onEvent);
-        const subscriptionId = watchSubscriptionId(result.response);
+        const subscriptionId = watchSubscriptionId(result.decoded);
         if (subscriptionId !== null) {
           watchSubscriptions.set(subscriptionId, result.id);
         }

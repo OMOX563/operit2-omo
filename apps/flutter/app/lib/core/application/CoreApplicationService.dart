@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:operit_keep_alive/operit_keep_alive.dart';
 import 'package:flutter/widgets.dart';
 
+import '../bridge/PlatformCoreProxy.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../host/RuntimeHostInteractionSubscriber.dart';
 import '../logging/ClientLogger.dart';
@@ -37,8 +38,10 @@ class CoreApplicationService with WidgetsBindingObserver {
   AppVisibility? _lastEmittedVisibility;
   Future<void> _visibilityDelivery = Future.value();
   KeepAliveLease? _coreResidency;
+  StreamSubscription<KeepAliveExitRequest>? _exitActions;
   Future<void>? _runtimeServicesStart;
   Object? _pendingStartupError;
+  String? _activeIdentityId;
 
   Stream<Object> get startupErrors => _startupErrors.stream;
 
@@ -69,12 +72,25 @@ class CoreApplicationService with WidgetsBindingObserver {
     _ownsRuntime = ownsRuntime;
     if (_ownsRuntime) {
       OperitKeepAlive.instance.report.addListener(_handleResidencyChanged);
+      _exitActions ??= OperitKeepAlive.instance.exitActions.listen(
+        (action) { unawaited(_handleTrayExitAction(action)); },
+        onError: (Object error) {
+          ClientLogger.e(
+            'invalid tray exit request',
+            tag: _logTag,
+            error: error,
+          );
+        },
+      );
     }
     PluginHotReload.register(_coreClients);
     WidgetsBinding.instance.addObserver(this);
     AppVisibilityService.instance.addListener(_handleVisibilityChanged);
     unawaited(AppVisibilityService.instance.initialize());
     _runtimeManager.addListener(_handleRuntimeBootstrapChanged);
+    _activeIdentityId = _runtimeManager.activeIdentity.id;
+    _runtimeManager.prepareIdentitySwitch = _prepareIdentitySwitch;
+    _runtimeManager.finishIdentitySwitch = _finishIdentitySwitch;
     unawaited(_syncHostSubscriber());
     unawaited(_startRuntimeServices());
     ClientLogger.v(
@@ -219,7 +235,47 @@ class CoreApplicationService with WidgetsBindingObserver {
       'runtime bootstrap changed configured=${_runtimeManager.runtimeConfigured}',
       tag: _logTag,
     );
+    _rebindIdentityScopedServices();
     unawaited(_startRuntimeServices());
+  }
+
+  /// Resubscribes the memoized identity-scoped services after an in-process
+  /// identity switch re-points the gateway client. The first notification only
+  /// records the baseline; subsequent ones rebind on an actual identity change.
+  void _rebindIdentityScopedServices() {
+    final activeIdentityId = _runtimeManager.activeIdentity.id;
+    if (_activeIdentityId == null) {
+      _activeIdentityId = activeIdentityId;
+      return;
+    }
+    if (activeIdentityId == _activeIdentityId) {
+      return;
+    }
+    _activeIdentityId = activeIdentityId;
+    ClientLogger.i(
+      'identity switched in process targetIdentityId=$activeIdentityId; rebinding identity-scoped services',
+      tag: _logTag,
+    );
+    _lastEmittedLifecycleState = null;
+    _lastEmittedVisibility = null;
+  }
+
+  /// Retires old owner deliveries before the shared dispatch client changes identities.
+  Future<void> _prepareIdentitySwitch() async {
+    await _runtimeServicesStart;
+    await RuntimeHostInteractionSubscriber.retireIdentity();
+    await AppNotificationService.instance.dispose();
+    await WorkActivityPresentationService.instance.dispose();
+  }
+
+  /// Restores subscriptions against whichever identity owns dispatch after the transaction.
+  Future<void> _finishIdentitySwitch() async {
+    if (!_runtimeManager.runtimeConfigured) return;
+    RuntimeHostInteractionSubscriber.install();
+    AppNotificationService.instance.initialize();
+    if (_ownsRuntime) {
+      await WorkActivityPresentationService.instance.rebindIdentity();
+    }
   }
 
   /// Serializes process-level Core service startup.
@@ -308,7 +364,10 @@ class CoreApplicationService with WidgetsBindingObserver {
       final transports = config.transports
           .where(capabilities.transports.contains)
           .toList();
-      if (transports.isNotEmpty || config.discovery != null) {
+      final relayServer = await peerService.relayServer();
+      if (transports.isNotEmpty ||
+          config.discovery != null ||
+          relayServer.isNotEmpty) {
         await peerService.startListening(transports: transports);
       }
       await spaceStep('Start Space synchronization', () async {
@@ -357,6 +416,28 @@ class CoreApplicationService with WidgetsBindingObserver {
       tag: _logTag,
     );
   }
+
+  /// Handles the tray's explicit stop-core exit: shuts the gateway down (best
+  /// effort — a gateway that is already gone must not block quitting) and
+  /// then quits through the native residency owner. Plain frontend exits
+  /// never touch the gateway; it keeps serving whatever attaches next.
+  Future<void> _handleTrayExitAction(KeepAliveExitRequest action) async {
+    switch (action.mode) {
+      case KeepAliveExitMode.stopCore:
+        ClientLogger.i('tray exit requested mode=stopCore', tag: _logTag);
+        try {
+          await platformCoreProxy.stopGateway();
+        } catch (error) {
+          ClientLogger.e(
+            'gateway stop during tray exit failed',
+            tag: _logTag,
+            error: error,
+          );
+        }
+        await OperitKeepAlive.instance.quit();
+    }
+  }
+
 
   /// Synchronizes owner-host event handling with the selected runtime role.
   Future<void> _syncHostSubscriber() async {

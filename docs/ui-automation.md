@@ -1,5 +1,9 @@
 # System window UI automation
 
+Device desktops and explicit windows also open as controllable workspace artifacts.
+See [Workspace device surfaces](workspace-device-surfaces.md) for shared Host
+capabilities, manual control ownership, input gestures and capture limits.
+
 All automation tools use `UiAutomationHost` for platform dispatch. The ordinary
 tool catalog, JavaScript SDK and `Automatic_ui_base` expose the same workflow:
 
@@ -80,22 +84,33 @@ stays visible at its original position and remains interactive. Screen Recording
 authorized for the native host. The preview helper is built with the host rather
 than compiled on the user's device.
 
-Linux requires a native X11 session, an EWMH window manager, XComposite 0.2+,
-GTK 3/PyGObject, Pycairo and pyatspi. The rounded RGBA panel also requires an active
-compositing manager. It reads native pixels from a named window pixmap at 15 fps,
-clips the image to rounded corners and paints a light alpha shadow. The source
-is never hidden, moved, made transparent or made unclickable. Source resize
-rebinds its pixmap without changing the application's layout. Standard control
-clicks use their AT-SPI action. Other selected pointer and key events target the native source hierarchy with XSendEvent; custom apps
-must accept synthetic X11 input. Editable text uses AT-SPI's EditableText API.
-Wayland window previews and selected-window capture are explicitly unsupported;
-the provider does not substitute a whole-desktop capture for a selected window.
-On Debian/Ubuntu, the runtime packages are `python3-pyatspi`, `python3-gi`,
-`python3-gi-cairo`, `python3-cairo`, `gir1.2-gtk-3.0`, `libx11-6`,
-`libxcomposite1` and `at-spi2-core`. The desktop session supplies its own window
-manager and compositor. `tools/tests/test_linux_window_preview.py` runs real GTK
-fixtures under a private Xvfb/openbox/xcompmgr session; CI also checks occlusion,
-source input, pixel alpha, EOF cleanup and source destruction without building the app.
+macOS Settings → Tools → Host authorization exposes Screen Recording,
+Accessibility / Remote Control and Application UI Automation separately.
+The latter authorizes System Events for AI accessibility tools. Remote desktop
+input uses a native Quartz worker and needs only Accessibility in addition to
+the viewing grant. System control requires the unrestricted desktop build;
+the sandbox build marks those control requirements unavailable. Permission
+requests happen only through the explicit authorization action, and returning
+from System Settings refreshes their current state.
+
+Linux ships `operit-linux-ui/bin/operit-linux-ui-provider` and its private native
+libraries and GStreamer plugins in both Flutter and CLI distributions. It does
+not run Python, PyGObject, Pycairo or pyatspi on the user's machine. The native
+provider owns AT-SPI accessibility, X11 MIT-SHM/XComposite capture, XTest input,
+GTK previews and hardware video. Remote surface discovery uses EWMH/XRandR
+independently of the accessibility bus. Window input activates the selected
+native source before physical input; Unicode editing uses AT-SPI's caret API.
+The rounded X11 preview still requires a compositing desktop and refreshes at
+15 fps; its own resize, docking and close actions leave the source geometry
+unchanged. The desktop session supplies its accessibility service and compositor.
+
+Wayland capture and input use one authorized RemoteDesktop/ScreenCast portal
+session. Its PipeWire node is shared by stills, video and absolute pointer input;
+physical pixel coordinates are mapped to the compositor's reported logical size.
+The viewer exposes the portal-selected screen or window instead of advertising
+AT-SPI windows as independently capturable Wayland targets. Authorization denial
+ends the operation. See [Linux native runtime](linux-native-device-surface.md)
+for packaging requirements and validation limits.
 
 Native stdin lifetime owns each preview: clearing selection, switching targets or
 destroying the host closes its pipe and waits for capture resource cleanup. Source
@@ -124,8 +139,8 @@ result confirms dispatch, and the next snapshot verifies the application changed
 
 Providers traverse the whole exposed window subtree, without the previous
 4000-node or 40-level pruning. Windows uses UIA Raw View and reads ValuePattern
-and TextPattern content. Linux uses AT-SPI; macOS uses AX. The Android companion
-includes non-important views, queries interactive windows across displays on
+and TextPattern content. Linux uses AT-SPI; macOS uses AX. Android providers
+include non-important views, query interactive windows across displays on
 Android 11+ and streams full responses through a pipe. Password contents remain
 excluded. Ordinary tool-message output limits still apply. Native provider failures and
 transport resource errors are reported explicitly, never as complete partial
@@ -199,9 +214,10 @@ and the device's accessibility provider are separate host capabilities.
 | Host | Provider | Availability |
 | --- | --- | --- |
 | Windows | UI Automation + Win32 + DWM | Native discovery, local trees/input, isolated window capture and live rounded viewing panels; requires the interactive desktop and appropriate target privileges. |
-| Linux/X11 | AT-SPI / XComposite / GTK 3 | Local trees, selected native capture and targeted input; rounded live preview with the original window visible and interactive. Requires pyatspi, PyGObject, Pycairo, libX11, libXcomposite and a compositing EWMH window manager. Wayland capture/previews are unsupported. |
+| Linux/X11 | Bundled native AT-SPI / MIT-SHM / XComposite / GTK | Native trees, display/window discovery, selected capture, physical input and rounded live previews. Requires an interactive EWMH/XRandR desktop; previews require composition. No user-installed Python modules or media plugins. |
+| Linux/Wayland | Bundled PipeWire client / desktop portal | One user-authorized screen or window shared by capture and input; requires a RemoteDesktop/ScreenCast portal backend and supported GPU encoding. Real compositor/hardware validation remains outstanding. |
 | macOS | AX / System Events / WindowServer / ScreenCaptureKit | Local trees/input, native-window screenshots normalized to AX points and live rounded viewing panels on macOS 12.3+; requires Accessibility, Automation and Screen Recording authorization. |
-| Android | `tools/android-accessibility` companion | Native interactive-window discovery, verified input focus and full exposed trees; the main APK embeds the signed companion. Use UI automation's grant action to install it and open system accessibility settings. |
+| Android | Authorized Shizuku/Root `tools/android-ui-server`, or the separate accessibility companion capability | Android 11+ shell automation uses system UiAutomation trees, compositor snapshots and native InputManager input without an installed/enabled AccessibilityService. The ordinary app capability uses the embedded companion. Dispatch selects its provider before execution; errors propagate. |
 | OpenHarmony | No system accessibility Host registered | Modern window enumeration and element APIs require system API access and `ohos.permission.ACCESSIBILITY_EXTENSION_ABILITY`; a normally signed application cannot call them. The earlier public window/root methods were removed from API 12. A system-authorized extension and transport are still required. |
 | iOS | No system accessibility Host registered | Ordinary application APIs do not expose other applications' native window trees or input control. A separately authorized external test/automation service is required for device-wide operation. |
 | Web | No system accessibility Host registered | Browser sandbox APIs cannot enumerate/control other applications' native windows. Device-wide automation must execute on a connected native host. |
@@ -222,8 +238,12 @@ native windows. The main APK embeds a separate uninstalled DEX payload and pushe
 it to `/data/local/tmp`; that process owns the floating SurfaceView and virtual
 display. Display output goes straight to the Surface, without image capture or
 video encoding/decoding. Root and Shizuku share the existing shell-identity
-boundary, including Root dropping to UID/GID 2000. The accessibility companion
-continues to supply trees and gestures through its existing pipe.
+boundary, including Root dropping to UID/GID 2000. The same server supplies
+UiAutomation trees, compositor snapshots and exact-display native input through
+its private pipe. It does not require companion installation or accessibility
+service authorization. The UI automation grant status recognizes existing shell
+authorization. System UiAutomation still uses Android accessibility internals;
+this does not imply undetectability or measured performance gains.
 
 The owner passes its existing native window-session Binder to the tmp process,
 because Android 15 requires a registered app process to open that session. Native

@@ -11,16 +11,26 @@ use operit_host_api::SystemOperationHost;
 use operit_link::LinkDeviceInfo;
 
 use super::{install_owner_media, BridgeStartup, StartupMetadata};
-use crate::FlutterHostAdapters::FlutterWebVisitBridge;
+use operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost as FlutterWebVisitBridge;
 use crate::FlutterOwnerCapabilities::{
     ownerBluetooth, ownerDeviceInfo, ownerFileOpen, ownerFileShare, ownerGetSystemSetting, ownerLocation,
     ownerModifySystemSetting, ownerNotifications, ownerRecognizeText, ownerScreenshot,
-    ownerSendNotification, ownerSystemOperation, FlutterSystemBindings,
+    ownerSendNotification, ownerSystemOperation, ownerSystemVideoRead, FlutterSystemBindings,
     FlutterLocalInferenceHost, FlutterSystemOperationBridge, FlutterTtsSynthesisHost,
 };
 
 /// Creates Android hosts and binds operations owned by the Flutter application.
 pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager, String> {
+    let resources: Arc<dyn operit_host_api::BundledResourceHost::BundledResourceHost> = match &startup.metadata {
+        StartupMetadata::AndroidPrivileged { applicationPackage, .. } => Arc::new(
+            operit_host_native_filesystem::ArchiveBundledResourceHost::new(
+                applicationPackage.clone(), "assets/flutter_assets/",
+            ),
+        ),
+        StartupMetadata::AndroidDevice { .. } => Arc::new(operit_host_android_native::AndroidBundledResourceHost),
+        _ => return Err("Android startup requires its application resource owner".into()),
+    };
+    operit_host_api::HostManager::setDefaultBundledResourceHost(resources);
     let module = match &startup.metadata {
         StartupMetadata::AndroidPrivileged {
             language,
@@ -34,7 +44,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
             startup.runtimeRoot.clone(),
             startup.workspaceRoot.clone(),
             secretRoot.clone(),
-            Arc::new(FlutterWebVisitBridge::new()),
+            Arc::new(FlutterWebVisitBridge::new(String::new())),
             Arc::new(AndroidSystemOperationHost::forPrivilegedRuntime(
                 language.clone(),
                 Arc::new(ownerGetSystemSetting),
@@ -63,6 +73,15 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     ))));
     context = context.withUiAutomationHost(Arc::new(operit_host_api::UiAutomation::OwnerUiAutomationHost {
         invoke: Arc::new(|operation, parameters| ownerSystemOperation("ui_automation", serde_json::json!({ "operation": operation, "parameters": parameters }))),
+        start_video: Arc::new(|session_id, sink| {
+            std::thread::Builder::new().name("android-video-output".into()).spawn(move || {
+                loop {
+                    let result = ownerSystemVideoRead(&session_id);
+                    let failed = result.is_err();
+                    if !sink(result) || failed { break; }
+                }
+            }).map(|_| ()).map_err(|error| operit_host_api::HostError::new(error.to_string()))
+        }),
     }));
     context.fileSystemHost = Some(Arc::new(AndroidFileSystemHost::withPresentation(Arc::new(
         |operation, path, title| match operation {

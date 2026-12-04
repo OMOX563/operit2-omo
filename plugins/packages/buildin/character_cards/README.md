@@ -9,6 +9,13 @@ mean the application is connected or the original feature has been fully extract
 
 ## First installation
 
+Version 0.2.14 publishes the `before_history_truncate` lifecycle handler used by
+rollback and edit/resend. It waits for retained group work to stop before Core
+changes history; ordinary conversations require no group work or storage access.
+Installations using an imported copy of 0.2.13 need the bundled plugin update:
+that version also shipped before this handler existed, and equal versions are
+not offered as updates.
+
 Before writing business records, initialization saves its versioned payload in
 `meta.preferences.json` under `initialization`. The plan fixes the card UUID,
 template content and initial memory settings; interrupted attempts reuse those
@@ -483,6 +490,8 @@ requires running the updated application.
 ### 原生实体弹窗
 
 从头像或角色侧栏打开的角色卡/群组预览和编辑由 `src/ui-entity-native.ts` 使用普通 Compose DSL 控件生成，不加载 WebView/HTML，也不复用宿主的角色业务控件。预览、编辑、删除确认和标签草稿在同一个原生 Dialog 中切换；保存使用原有主运行时请求，完成/取消仍使用真实的 PresentationV1 接收方。全屏/还原使用通用 `Dialog.properties.fullscreen`，全屏时移除平台弹窗边距并铺满可用窗口，而非扩大 WebView 内部元素。管理页列表、批量绑定、导入导出、共享记忆库、USER.md、记忆编辑与设置、记忆附件全部使用 DSL；角色页顶部“添加”菜单保留新建和导入两个入口。记忆页仍按全局设置、共享库、角色库排列，每个库保留图谱、用户资料、设置独立入口。只有图谱画布使用网页，其桥仅提供加载展示数据和节点/关系选择；所有按钮、表单与数据写入由 DSL 和主运行时负责。打开编辑或设置弹窗时移除画布 WebView，避免平台视图与原生表单叠加。
+
+删除角色卡或群组时，直接绑定它的聊天和待创建草稿会解除绑定；删除角色卡也会从群组中移除该成员，仍有成员的群组聊天保持绑定，变为空群组时解除绑定。如果删除的是当前选择，或当前群组因此变空，当前选择切换为普通聊天。删除确认按应用语言显示中文或英文。
 
 ### 可选角色插件与普通模型聊天
 

@@ -1,5 +1,6 @@
 import { MessagePack } from "./operit_messagepack.js";
 import { requireBrowserSharedMemory } from "./browser_system_capabilities.js";
+import { RuntimeStorageCompaction, copyStorageRange } from "./runtime_storage_compaction.js";
 
 export {};
 
@@ -132,7 +133,7 @@ interface WorkerCoreRequest {
   type: "coreRequest";
   id: number;
   operation: WorkerCoreOperation;
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
   clientId?: string;
 }
 
@@ -378,7 +379,8 @@ function isWorkerCoreRequest(value: unknown): value is WorkerCoreRequest {
   return message.type === "coreRequest" &&
     typeof message.id === "number" &&
     typeof message.operation === "string" &&
-    (message.payload instanceof Uint8Array || typeof message.payload === "string");
+    (message.payload instanceof Uint8Array || typeof message.payload === "string" ||
+      (typeof message.payload === "object" && message.payload !== null && "linkValue" in message.payload));
 }
 
 /** Validates the second phase of a synchronous main-thread host response. */
@@ -404,8 +406,9 @@ async function executeCoreRequest(message: WorkerCoreRequest): Promise<void> {
     }
     const result = await invokeRuntimeOperation(runtime, message);
     const response = Uint8Array.from(result);
+    const decoded = message.operation === "emitRuntimeEvent" ? null : MessagePack.decode(response);
     postWorkerMessage(
-      { type: "coreResult", id: message.id, response, clientId: message.clientId },
+      { type: "coreResult", id: message.id, response, decoded, clientId: message.clientId },
       [response.buffer],
     );
   } catch (error) {
@@ -440,8 +443,10 @@ const workerCoreOperationRegistrations = new Map<WorkerCoreOperation, WorkerCore
   ["watchSnapshot", { execution: "parallel", invoke: (runtime, message) => runtime.watchSnapshot(requireBytesPayload(message)) }],
   ["watchStream", { execution: "parallel", invoke: (runtime, message) => runtime.watchStream(requireBytesPayload(message), event => {
     const copiedEvent = Uint8Array.from(event);
+    if (event.length < 9) throw new Error("Truncated Core watch frame");
+    const decoded = [event[0], event[0] === 3 ? null : MessagePack.decode(event.subarray(9))];
     postWorkerMessage(
-      { type: "coreWatchEvent", id: message.id, event: copiedEvent, clientId: message.clientId },
+      { type: "coreWatchEvent", id: message.id, event: copiedEvent, decoded, clientId: message.clientId },
       [copiedEvent.buffer],
     );
   }) }],
@@ -450,6 +455,9 @@ const workerCoreOperationRegistrations = new Map<WorkerCoreOperation, WorkerCore
 
 /** Returns the binary payload required by a binary Core Link operation. */
 function requireBytesPayload(message: WorkerCoreRequest): Uint8Array {
+  if (typeof message.payload === "object" && "linkValue" in message.payload) {
+    return MessagePack.encode(message.payload.linkValue);
+  }
   if (!(message.payload instanceof Uint8Array)) {
     throw new Error(`worker Core operation ${message.operation} requires binary payload`);
   }
@@ -492,6 +500,11 @@ function installWorkerHostProxy(): void {
         return module;
       }
       if (mainHostModuleRegistry.has(module)) {
+        // ICE sessions retain their creating page across asynchronous Core operations.
+        if (property === "ice") {
+          if (activeHostClientId === null) throw new Error("ICE Host has no owning page");
+          return mainHostModule(property, activeHostClientId);
+        }
         return mainHostModule(property);
       }
       throw new Error(`worker host module has no execution owner: ${property}`);
@@ -500,8 +513,9 @@ function installWorkerHostProxy(): void {
 }
 
 /** Returns one proxy module whose methods synchronously execute on the UI thread. */
-function mainHostModule(module: string): object {
-  const cached = mainHostModules.get(module);
+function mainHostModule(module: string, owner?: string): object {
+  const key = owner === undefined ? module : JSON.stringify([module, owner]);
+  const cached = mainHostModules.get(key);
   if (cached !== undefined) {
     return cached;
   }
@@ -510,10 +524,10 @@ function mainHostModule(module: string): object {
       if (typeof property !== "string") {
         return undefined;
       }
-      return (...args: unknown[]): unknown => callMainHost(module, property, args);
+      return (...args: unknown[]): unknown => callMainHost(module, property, args, owner);
     },
   });
-  mainHostModules.set(module, proxy);
+  mainHostModules.set(key, proxy);
   return proxy;
 }
 
@@ -554,8 +568,9 @@ function waitForMainHost(control: Int32Array): void {
 }
 
 /** Calls one UI-thread host method while blocking only this dedicated runtime worker. */
-function callMainHost(module: string, method: string, args: unknown[]): unknown {
-  if (activeHostClientId === null) {
+function callMainHost(module: string, method: string, args: unknown[], owner?: string): unknown {
+  const hostClientId = owner ?? activeHostClientId;
+  if (hostClientId === null) {
     throw new Error("runtime worker host call has no client identity");
   }
   const id = ++nextHostCallId;
@@ -569,7 +584,7 @@ function callMainHost(module: string, method: string, args: unknown[]): unknown 
     args,
     filesystem: terminalFilesystemBuffer,
     control: controlBuffer,
-    clientId: activeHostClientId,
+    clientId: hostClientId,
   });
   waitForMainHost(control);
   if (Atomics.load(control, controlStateIndex) !== controlReady) {
@@ -586,7 +601,7 @@ function callMainHost(module: string, method: string, args: unknown[]): unknown 
     id,
     payload: payloadBuffer,
     control: controlBuffer,
-    clientId: activeHostClientId,
+    clientId: hostClientId,
   });
   waitForMainHost(control);
   if (Atomics.load(control, controlStateIndex) !== controlPayloadReady) {
@@ -793,33 +808,41 @@ function storageKey(prefix: string, path: string): string {
   return `${prefix}${normalized}`;
 }
 
-/** Owns an append-only OPFS data file and a compact persisted index of live records. */
+/** Owns indexed OPFS records and reclaims obsolete extents through journaled compaction. */
 class RuntimeWorkerStorage {
-  private readonly records: Map<string, WorkerStorageRecord>;
+  private records: Map<string, WorkerStorageRecord>;
   private readonly sessions = new Map<string, WorkerWriteSession>();
+  private liveBytes: number;
+  private closed = false;
 
   private constructor(
     private readonly data: WorkerSyncAccessHandle,
     private readonly index: WorkerSyncAccessHandle,
+    private readonly compaction: RuntimeStorageCompaction,
     records: Map<string, WorkerStorageRecord>,
   ) {
     this.records = records;
+    this.liveBytes = Array.from(records.values()).reduce((sum, record) => sum + record.byteLength, 0);
   }
 
   /** Opens the persistent runtime OPFS files and validates the existing metadata index. */
   static async open(root: WorkerDirectoryHandle): Promise<RuntimeWorkerStorage> {
     let data: WorkerSyncAccessHandle | null = null;
     let index: WorkerSyncAccessHandle | null = null;
+    let compaction: RuntimeStorageCompaction | null = null;
     try {
       data = await openSyncAccessHandle(root, runtimeStorageDataFileName);
       const indexFile = await root.getFileHandle(runtimeStorageIndexFileName, { create: true });
       const indexModifiedAt = (await indexFile.getFile()).lastModified * 1000;
       index = await indexFile.createSyncAccessHandle();
+      compaction = await RuntimeStorageCompaction.open(root, data, index);
       const loaded = readRuntimeStorageIndex(index, data.getSize(), indexModifiedAt);
-      const storage = new RuntimeWorkerStorage(data, index, loaded.records);
+      const storage = new RuntimeWorkerStorage(data, index, compaction, loaded.records);
       if (loaded.migrated) { storage.persistIndex(); }
+      storage.compactIfNeeded();
       return storage;
     } catch (error) {
+      compaction?.close();
       index?.close();
       data?.close();
       throw error;
@@ -828,6 +851,9 @@ class RuntimeWorkerStorage {
 
   /** Releases the worker-owned OPFS access handles after an unsuccessful initialization. */
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.compaction.close();
     this.index.close();
     this.data.close();
   }
@@ -863,33 +889,35 @@ class RuntimeWorkerStorage {
     if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0) {
       throw new Error("runtime OPFS storage range is invalid");
     }
-    if (offset > record.byteLength) {
-      throw new Error("runtime OPFS storage range starts after the file");
-    }
+    if (offset >= record.byteLength) { return new Uint8Array(); }
     const byteLength = Math.min(length, record.byteLength - offset);
     return readRecord(this.data, { offset: record.offset + offset, byteLength });
   }
 
   /** Appends and atomically publishes one complete runtime storage value. */
   write(itemKey: string, content: Uint8Array): void {
-    this.writeRecord(itemKey, content, true);
+    const previous = this.records.get(itemKey);
+    if (previous !== undefined && previous.byteLength === content.byteLength && this.matches(previous, content)) {
+      this.setModifiedAt(itemKey, Math.max(Date.now() * 1000, previous.modifiedAt + 1));
+      return;
+    }
+    const offset = this.data.getSize();
+    writeExact(this.data, content, offset);
+    this.data.flush();
+    this.publishRecord(itemKey, offset, content.byteLength);
   }
 
   /** Appends bytes to one runtime OPFS record and publishes its new length. */
   append(itemKey: string, content: Uint8Array): void {
     const previous = this.records.get(itemKey);
-    const offset = this.data.getSize();
-    if (previous !== undefined) {
-      writeExact(this.data, readRecord(this.data, previous), offset);
+    const end = this.data.getSize();
+    const offset = previous !== undefined && previous.offset + previous.byteLength === end ? previous.offset : end;
+    if (previous !== undefined && offset === end) {
+      copyStorageRange(this.data, this.data, previous.offset, offset, previous.byteLength);
     }
     writeExact(this.data, content, offset + (previous?.byteLength ?? 0));
     this.data.flush();
-    this.records.set(itemKey, {
-      offset,
-      byteLength: (previous?.byteLength ?? 0) + content.byteLength,
-      modifiedAt: Math.max(Date.now() * 1000, (previous?.modifiedAt ?? 0) + 1),
-    });
-    this.persistIndex();
+    this.publishRecord(itemKey, offset, (previous?.byteLength ?? 0) + content.byteLength);
   }
 
   /** Flushes a live record without allocating another copy in the OPFS data file. */
@@ -926,7 +954,9 @@ class RuntimeWorkerStorage {
         }
       }
     }
+    this.liveBytes = Array.from(this.records.values()).reduce((sum, record) => sum + record.byteLength, 0);
     this.persistIndex();
+    this.compactIfNeeded();
   }
 
   /** Lists the immediate children of one virtual storage directory. */
@@ -965,6 +995,11 @@ class RuntimeWorkerStorage {
   /** Appends one bounded chunk to an existing uncommitted runtime storage writer. */
   writeSessionChunk(sessionId: string, content: Uint8Array): void {
     const session = this.requiredSession(sessionId);
+    const end = this.data.getSize();
+    if (end !== session.offset + session.byteLength) {
+      copyStorageRange(this.data, this.data, session.offset, end, session.byteLength);
+      session.offset = end;
+    }
     writeExact(this.data, content, session.offset + session.byteLength);
     session.byteLength += content.byteLength;
     this.data.flush();
@@ -973,13 +1008,9 @@ class RuntimeWorkerStorage {
   /** Publishes a fully written runtime storage session into the persistent index. */
   commitWriteSession(sessionId: string): void {
     const session = this.requiredSession(sessionId);
-    this.records.set(session.key, {
-      offset: session.offset,
-      byteLength: session.byteLength,
-      modifiedAt: Math.max(Date.now() * 1000, (this.records.get(session.key)?.modifiedAt ?? 0) + 1),
-    });
+    this.data.flush();
     this.sessions.delete(sessionId);
-    this.persistIndex();
+    this.publishRecord(session.key, session.offset, session.byteLength);
   }
 
   /** Discards an incomplete runtime storage writer without publishing its bytes. */
@@ -987,16 +1018,39 @@ class RuntimeWorkerStorage {
     if (!this.sessions.delete(sessionId)) {
       throw new Error("runtime storage write session does not exist");
     }
+    this.compactIfNeeded();
   }
 
-  /** Appends bytes to the data file and updates the in-memory record index. */
-  private writeRecord(itemKey: string, content: Uint8Array, persist: boolean): void {
-    const offset = this.data.getSize();
-    writeExact(this.data, content, offset);
-    this.data.flush();
-    this.records.set(itemKey, { offset, byteLength: content.byteLength, modifiedAt: Math.max(Date.now() * 1000, (this.records.get(itemKey)?.modifiedAt ?? 0) + 1) });
-    if (persist) {
-      this.persistIndex();
+  /** Compares an existing value in bounded ranges to avoid appending identical database images. */
+  private matches(record: WorkerStorageRecord, content: Uint8Array): boolean {
+    for (let offset = 0; offset < content.byteLength; offset += 65536) {
+      const chunk = content.subarray(offset, offset + 65536);
+      const previous = readRecord(this.data, { offset: record.offset + offset, byteLength: chunk.byteLength });
+      if (!previous.every((byte, index) => byte === chunk[index])) return false;
+    }
+    return true;
+  }
+
+  /** Publishes one durable extent and accounts for the previous version becoming obsolete. */
+  private publishRecord(itemKey: string, offset: number, byteLength: number): void {
+    const previous = this.records.get(itemKey);
+    this.liveBytes += byteLength - (previous?.byteLength ?? 0);
+    this.records.set(itemKey, { offset, byteLength, modifiedAt: Math.max(Date.now() * 1000, (previous?.modifiedAt ?? 0) + 1) });
+    this.persistIndex();
+    this.compactIfNeeded();
+  }
+
+  /** Bounds obsolete storage without moving extents owned by active sequential writers. */
+  private compactIfNeeded(): void {
+    if (this.sessions.size !== 0) return;
+    const garbage = this.data.getSize() - this.liveBytes;
+    if (garbage === 0 || (this.liveBytes !== 0 && garbage < Math.max(16 * 1024 * 1024, this.liveBytes))) return;
+    try {
+      this.records = this.compaction.compact(this.records);
+    } catch (error) {
+      // A committed journal may own newer offsets; no further writes may use the old map.
+      this.close();
+      throw error;
     }
   }
 

@@ -66,7 +66,7 @@ async fn summary_memory_edits_are_persisted() {
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host.clone());
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(EditScheduler::default()));
-    let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
     database
         .chatDao()
         .insertChat(ChatEntity::new("chat".into(), "Summary editing".into(), 1))
@@ -75,8 +75,7 @@ async fn summary_memory_edits_are_persisted() {
         ChatSelectionMode::FOLLOW_GLOBAL,
         Arc::new(operit_vfs::VisualFileSystem::VisualFileSystem::fromStorage(
             Arc::new(PosixFileSystemHost::new()), host,
-        ).unwrap()),
-    );
+        ).unwrap()), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
     core.chatHistoryDelegate
         .openChatHistory("chat".into(), true)
         .unwrap();
@@ -133,4 +132,19 @@ async fn summary_memory_edits_are_persisted() {
             .updateMessage("chat".into(), 999, "Missing".into())
             .await
     );
+
+    // An editor may outlive the display page that originally supplied its message.
+    for timestamp in 200..260 {
+        core.chatHistoryDelegate.chatHistoryManager.addMessage(
+            "chat".into(),
+            ChatMessage::new_with_markdown_timestamp("user".into(), format!("Input {timestamp}"), timestamp),
+        ).unwrap();
+    }
+    core.chatHistoryDelegate.loadLatestCurrentChatDisplayWindow();
+    assert!(!core.chatHistoryDelegate.currentChatMessagesSnapshot().iter()
+        .any(|message| message.timestamp == 200));
+    assert_eq!(core.previewWorkspaceChangesForMessage("chat".into(), 200).await.unwrap(), Some(Vec::new()));
+    assert!(core.previewWorkspaceChangesForMessage("chat".into(), 999).await.is_err());
+    assert_eq!(core.chatHistoryDelegate.chatHistoryManager.loadChatMessageVariant("chat", 200, 0)
+        .unwrap().displayText(), "Input 200");
 }

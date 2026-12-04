@@ -65,6 +65,19 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
+  String get settingsModelProviderAccounts => 'Comptes';
+
+  @override
+  String get settingsModelProviderAccountsHint =>
+      'Une clé par compte. Les requêtes alternent entre les comptes activés.';
+
+  @override
+  String get settingsModelPoolStopUsing => 'Ne plus utiliser cette clé';
+
+  @override
+  String get settingsModelPoolUseToo => 'Utiliser aussi cette clé';
+
+  @override
   String terminalBuiltinMacSandbox(String interpreter) {
     return 'Terminal $interpreter macOS en bac à sable';
   }
@@ -128,7 +141,54 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get terminalProfileDeleteDescription =>
-      'Ce profil ne sera plus disponible pour les nouveaux terminaux. Les sessions en cours restent ouvertes. Sélectionnez un autre profil par défaut avant de supprimer celui-ci.';
+      'Seul le profil de lancement sera supprimé. Le système Linux et ses fichiers seront conservés ; leur espace disque ne sera pas libéré. Les sessions en cours restent ouvertes. Sélectionnez un autre profil par défaut avant de supprimer celui-ci.';
+
+  @override
+  String get terminalDistributionStorageTitle =>
+      'Distributions Linux installées';
+
+  @override
+  String get terminalDistributionStorageDescription =>
+      'Gérez les systèmes Linux téléchargés sur cet appareil, y compris ceux conservés après la suppression de leur profil de terminal.';
+
+  @override
+  String get terminalDistributionStorageEmpty =>
+      'Aucun système Linux téléchargé.';
+
+  @override
+  String get terminalDistributionOrphan =>
+      'Système Linux sans profil de terminal';
+
+  @override
+  String get terminalDistributionOpenDirectory =>
+      'Ouvrir le dossier du système';
+
+  @override
+  String get terminalDistributionUninstall =>
+      'Désinstaller et libérer de l’espace';
+
+  @override
+  String get terminalDistributionUninstallDescription =>
+      'Supprimer définitivement ce système Linux, ses fichiers utilisateur et tous les profils de terminal associés. Fermez toutes les sessions de terminal avant de désinstaller.';
+
+  @override
+  String terminalDistributionLinkedProfiles(String names) {
+    return 'Profils de terminal associés : $names';
+  }
+
+  @override
+  String get terminalDistributionChangeDefault =>
+      'Ce système est le terminal par défaut. Sélectionnez un autre profil par défaut avant de désinstaller.';
+
+  @override
+  String get terminalDistributionDownloadCache => 'Cache de téléchargement';
+
+  @override
+  String get terminalDistributionClearCache => 'Vider le cache';
+
+  @override
+  String get terminalDistributionClearCacheDescription =>
+      'Supprime les fichiers de téléchargement conservés après un échec ou une annulation. Les systèmes installés sont conservés. Une nouvelle installation les téléchargera à nouveau. Le cache ne peut pas être vidé pendant une installation.';
 
   @override
   String get terminalProfileName => 'Nom du profil';
@@ -424,6 +484,12 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get close => 'Fermer';
+
+  @override
+  String get windowMinimize => 'Réduire';
+
+  @override
+  String get windowMaximizeRestore => 'Agrandir ou restaurer';
 
   @override
   String get workspaceCloseOtherTabs => 'Fermer les autres';
@@ -974,6 +1040,15 @@ class AppLocalizationsFr extends AppLocalizations {
   String get chatSpeechNoTextRecognized => 'Aucune parole reconnue.';
 
   @override
+  String get chatVoiceListening => 'Écoute en cours…';
+
+  @override
+  String get chatVoiceStopListening => 'Arrêter la saisie vocale';
+
+  @override
+  String get chatVoiceThinking => 'reconnaissance';
+
+  @override
   String get history => 'Historique';
 
   @override
@@ -1026,6 +1101,9 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get openFile => 'Ouvrir le fichier';
+
+  @override
+  String get openInOtherApp => 'Ouvrir avec une autre app';
 
   @override
   String get workspaceFileOpening => 'Ouverture du fichier…';
@@ -1685,20 +1763,9 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'Pool de clés API';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      'Continue d\'utiliser une clé valide. Bascule en cas d\'erreur d\'authentification, de quota, de limite de débit ou d\'échec temporaire ; les clés en pause sont ignorées.';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count clés';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty =>
-      'Aucune clé pour le moment. Ajoutez une clé avant d\'activer ce pool.';
 
   @override
   String get settingsModelAddApiKey => 'Ajouter une clé';
@@ -1711,9 +1778,6 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsModelApiKeyEnabled => 'Activer cette clé';
-
-  @override
-  String get settingsModelPoolAddSingle => 'Ajouter la clé unique actuelle';
 
   @override
   String get settingsModelPoolPaste =>
@@ -1750,6 +1814,141 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsModelProviderType => 'Type de fournisseur';
+
+  @override
+  String get settingsModelProviderCategorySubscription => 'Abonnements';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => 'Depuis les extensions';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      'Installez et activez une extension qui ajoute un fournisseur IA.';
+
+  @override
+  String get settingsModelProviderCategoryVendor => 'Fournisseurs';
+
+  @override
+  String get settingsModelProviderCategoryRelay => 'Relais et agrégateurs';
+
+  @override
+  String get settingsModelProviderCategoryLocal => 'Services locaux';
+
+  @override
+  String get settingsModelProviderCategoryCustom => 'API personnalisées';
+
+  @override
+  String get settingsModelProviderSearch => 'Rechercher un fournisseur';
+
+  @override
+  String get settingsModelProviderSearchEmpty =>
+      'Aucun fournisseur correspondant';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => 'Déjà ajouté';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider est déjà ajouté';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount =>
+      'Ajouter un autre compte';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return 'La nouvelle clé rejoint le groupe de clés de $provider et alterne avec les comptes existants.';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting =>
+      'Ouvrir le fournisseur existant';
+
+  @override
+  String get settingsModelProviderAddAccountKey => 'Clé API d’un autre compte';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return 'Le type de fournisseur $provider est indisponible, car son ToolPkg n’est pas actif.';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      'Le mode de connexion enregistré n’est plus disponible. Sélectionnez un mode disponible et enregistrez le fournisseur.';
+
+  @override
+  String get settingsModelProviderInvalidNumber =>
+      'Saisissez un nombre entier.';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return 'Se connecter à $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting =>
+      'Préparation de la connexion…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep =>
+      'Ouvrez la page d’autorisation, puis collez le code renvoyé par le fournisseur.';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      'Ouvrez la page de vérification et saisissez le code de l’appareil. Operit attendra l’autorisation.';
+
+  @override
+  String get settingsModelProviderAuthPending =>
+      'En attente de l’autorisation…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => 'Code d’autorisation';
+
+  @override
+  String get settingsModelProviderAuthConfirm => 'Terminer la connexion';
+
+  @override
+  String get settingsModelProviderAuthCopyCode =>
+      'Copier le code de l’appareil';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => 'Code de l’appareil copié';
+
+  @override
+  String get settingsModelProviderAuthExpired =>
+      'Cette session d’autorisation a expiré.';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed =>
+      'Impossible d’ouvrir la page d’autorisation.';
+
+  @override
+  String get settingsModelProviderAuthMethod => 'Méthode de connexion';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => 'Connecté';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return 'Connecté en tant que $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => 'Non connecté';
+
+  @override
+  String get settingsModelProviderAuthSignIn => 'Se connecter';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => 'Se reconnecter';
+
+  @override
+  String get settingsModelProviderAuthSignOut => 'Se déconnecter';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn =>
+      'Enregistrer et se connecter';
 
   @override
   String settingsModelProviderTypeOption(String name, String original) {
@@ -1853,6 +2052,13 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsModelProviderTypeLocalModel => 'Modèle local';
+
+  @override
+  String get settingsModelProviderTypeLocalGateway => 'Passerelle locale';
+
+  @override
+  String get settingsModelLocalGatewayHint =>
+      'Créez ce fournisseur sur l’appareil exécutant Magpie, CC Switch ou une autre passerelle. Les adresses locales désignent cet appareil ; les autres appareils y accèdent par route. Compatible avec /v1/chat/completions, /v1/responses et /v1/messages. Gardez cet appareil en ligne et autorisez l’exécution à distance.';
 
   @override
   String localModelsLoadFailed(Object error) {
@@ -2168,6 +2374,61 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsModelAddModelShort => 'Ajouter';
+
+  @override
+  String get settingsModelAddFromList => 'Ajouter depuis la liste';
+
+  @override
+  String get settingsModelAddManual => 'Ajouter manuellement';
+
+  @override
+  String get settingsModelSyncModels => 'Tout synchroniser';
+
+  @override
+  String get settingsModelSyncingModels => 'Synchronisation...';
+
+  @override
+  String get settingsModelSyncModelsTooltip =>
+      'Récupérer la dernière liste de modèles et supprimer les anciens modèles non personnalisés';
+
+  @override
+  String get settingsModelCustomBadge => 'Personnalisé';
+
+  @override
+  String get settingsModelFreeBadge => 'Gratuit';
+
+  @override
+  String get settingsModelFreePlan =>
+      'Gratuit : ne consomme pas les crédits de l\'abonnement';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return 'Coûte $rate× crédits par requête';
+  }
+
+  @override
+  String settingsModelSyncUpToDate(int total) {
+    return 'La liste des modèles est à jour ($total au total)';
+  }
+
+  @override
+  String settingsModelSyncSummary(int added, int removed, int keptCustom) {
+    return 'Synchronisé : +$added, -$removed, $keptCustom personnalisés conservés';
+  }
+
+  @override
+  String settingsModelSyncSwitchedBinding(
+    int added,
+    int removed,
+    String target,
+  ) {
+    return 'Synchronisé (+$added, -$removed) ; le modèle lié supprimé a été basculé vers $target';
+  }
+
+  @override
+  String settingsModelSyncMissingBinding(int removed) {
+    return 'Synchronisé (-$removed) ; le modèle lié a été supprimé et aucun modèle ne reste';
+  }
 
   @override
   String get settingsModelAvailableFetchedOnly => 'Récupérés uniquement';
@@ -2992,7 +3253,7 @@ class AppLocalizationsFr extends AppLocalizations {
     int deviceCount,
     int connectionCount,
   ) {
-    return '$deviceCount appareils · $connectionCount connexions directes';
+    return '$deviceCount appareils · $connectionCount liens entre appareils';
   }
 
   @override
@@ -3000,11 +3261,11 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsRuntimeDisconnectConnectionTitle =>
-      'Couper la connexion directe';
+      'Déconnecter le lien local';
 
   @override
   String settingsRuntimeDisconnectConnectionMessage(String deviceName) {
-    return 'Couper la connexion directe avec $deviceName ? Les enregistrements d\'association seront conservés.';
+    return 'Déconnecter le lien local avec $deviceName ? Les enregistrements d’appairage seront conservés. L’appareil peut rester accessible via d’autres membres.';
   }
 
   @override
@@ -3452,33 +3713,33 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsAppearanceFontMonospace => 'Mono';
 
   @override
-  String get settingsAppearanceNormalFontSection => 'Body font';
+  String get settingsAppearanceNormalFontSection => 'Police du corps';
 
   @override
-  String get settingsAppearanceFontsSection => 'Fonts';
+  String get settingsAppearanceFontsSection => 'Polices';
 
   @override
-  String get settingsAppearanceCodeFontSection => 'Code font';
+  String get settingsAppearanceCodeFontSection => 'Police du code';
 
   @override
   String get settingsAppearanceCodeFontDescription =>
-      'Used by code blocks, inline code, diffs, file previews and the terminal';
+      'Utilisée par les blocs de code, le code en ligne, les diffs, les aperçus de fichiers et le terminal';
 
   @override
-  String get settingsAppearanceCodeFontBuiltin => 'Built-in mono';
+  String get settingsAppearanceCodeFontBuiltin => 'Monospace intégré';
 
   @override
-  String get settingsAppearanceChatBodyFontSection => 'Chat text font';
+  String get settingsAppearanceChatBodyFontSection => 'Police du texte du chat';
 
   @override
-  String get settingsAppearanceChatBodyFontFollow => 'Follows the body font';
+  String get settingsAppearanceChatBodyFontFollow => 'Suit la police du corps';
 
   @override
   String get settingsAppearanceChatBodySplitSides =>
-      'Set user and AI separately';
+      'Définir séparément pour l\'utilisateur et l\'IA';
 
   @override
-  String get settingsAppearanceChatBodyAdjust => 'Adjust';
+  String get settingsAppearanceChatBodyAdjust => 'Ajuster';
 
   @override
   String get settingsAppearanceInterfaceScale => 'Échelle de l\'interface';
@@ -3583,7 +3844,78 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsAppearanceMessageSurfaceNormal => 'Normale';
 
   @override
-  String get settingsAppearanceMessageSurfaceTransparent => 'Transparente';
+  String get settingsAppearanceSidebarBackground =>
+      'Arrière-plan de la barre latérale';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundDescription =>
+      'Choisissez une couleur et une image pour la barre latérale. L’arrière-plan des conversations se règle séparément.';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundColor =>
+      'Couleur de la barre latérale';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundResetColor =>
+      'Utiliser la couleur du thème';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImage =>
+      'Image de la barre latérale';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImageEnabled =>
+      'Afficher l’image de la barre latérale';
+
+  @override
+  String get settingsAppearanceMessageSurfaceCustom => 'Personnalisée';
+
+  @override
+  String get settingsAppearanceSurfaceCustomTitle => 'Matières personnalisées';
+
+  @override
+  String get settingsAppearanceSurfaceCustomDescription =>
+      'Choisissez une matière par zone. Enregistrez pour appliquer ; le mode normal conserve vos choix.';
+
+  @override
+  String get settingsAppearanceSurfaceLiquidGlass => 'Verre liquide';
+
+  @override
+  String get settingsAppearanceSurfaceFrosted => 'Dépoli';
+
+  @override
+  String get settingsAppearanceSurfaceSidebar => 'Barre latérale';
+
+  @override
+  String get settingsAppearanceSurfaceSidebarButton =>
+      'Boutons et conversations de la barre latérale';
+
+  @override
+  String get settingsAppearanceSurfaceTopBar => 'Barre supérieure';
+
+  @override
+  String get settingsAppearanceSurfaceInput => 'Zone de saisie';
+
+  @override
+  String get settingsAppearanceSurfaceCursorUser =>
+      'Style Cursor · messages utilisateur';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleUser =>
+      'Style bulle · messages utilisateur';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleAi => 'Style bulle · messages IA';
+
+  @override
+  String get settingsAppearanceSurfacePanel =>
+      'Panneaux des paramètres et de l’espace de travail';
+
+  @override
+  String get settingsAppearanceSurfaceCard => 'Cartes';
+
+  @override
+  String get settingsAppearanceSurfaceControl => 'Contrôles et barres d’outils';
 
   @override
   String get settingsAppearanceUserBubbleFont => 'Police de bulle utilisateur';
@@ -3715,14 +4047,15 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsAppearanceChatHorizontalPadding =>
-      'Chat content side padding';
+      'Marges latérales du contenu du chat';
 
   @override
-  String get settingsAppearanceChatHorizontalPaddingEdge => 'Edge to edge';
+  String get settingsAppearanceChatHorizontalPaddingEdge =>
+      'D\'un bord à l\'autre';
 
   @override
   String get settingsAppearanceChatHorizontalPaddingDetail =>
-      'Smaller values widen the transcript; bubble and composer insets are unaffected.';
+      'Une valeur plus faible élargit le fil de discussion, tout en conservant les marges internes des bulles et de la zone de saisie.';
 
   @override
   String get settingsAppearanceWideLayout =>
@@ -4207,7 +4540,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsDataDatabaseBackupDescription =>
-      'Enregistre chaque jour une copie de la base de données et conserve les 10 sauvegardes automatiques les plus récentes. Les pièces jointes et les fichiers de l\'espace de travail sont stockés séparément.';
+      'Enregistre automatiquement une copie de la base de données chaque jour ou manuellement à tout moment, en conservant les 10 sauvegardes les plus récentes. Les pièces jointes et les fichiers de l\'espace de travail sont stockés séparément.';
 
   @override
   String get settingsDataBackupScheduled => 'Sauvegarde quotidienne activée';
@@ -4959,14 +5292,29 @@ class AppLocalizationsFr extends AppLocalizations {
   String get deviceSpaceMemberPaired => 'Membre du Space · appairé';
 
   @override
+  String get deviceSpaceNotPaired => 'Non appairé';
+
+  @override
+  String get deviceSpaceMember => 'Membre du Space';
+
+  @override
+  String get deviceSpaceNonMember => 'Hors de ce Space';
+
+  @override
+  String get deviceSpaceReachable => 'Accessible';
+
+  @override
+  String get deviceSpaceUnreachable => 'Actuellement inaccessible';
+
+  @override
   String get deviceSpacePairedOnly => 'Appairé';
 
   @override
-  String get deviceSpaceDirectLink => 'Direct';
+  String get deviceSpaceDirectLink => 'Lien à un saut';
 
   @override
   String deviceSpaceRelayHops(int hops) {
-    return 'Relayé · $hops sauts';
+    return '$hops sauts';
   }
 
   @override
@@ -4979,28 +5327,29 @@ class AppLocalizationsFr extends AppLocalizations {
   String get deviceSpaceManageDevice => 'Gérer l\'appareil';
 
   @override
-  String get deviceSpaceConnectDirect => 'Connexion directe';
+  String get deviceSpaceConnectDirect => 'Appairer avec cet appareil';
 
   @override
   String get deviceSpaceConnectDirectHint =>
-      'Cet appareil est déjà membre du Space. L\'appairage ajoute un lien direct sans rejoindre à nouveau ; un code à six chiffres s\'affichera sur l\'autre appareil pour que vous puissiez le saisir.';
+      'Cet appareil est déjà membre du Space. L’appairage établit une relation de confiance avec cet appareil sans rejoindre le Space à nouveau. Les membres non appairés peuvent communiquer via des connexions automatiques ou d’autres membres. Saisissez le code à six chiffres affiché sur l’autre appareil pour terminer l’appairage.';
 
   @override
-  String get deviceSpaceUpdateEndpoint => 'Mettre à jour l\'adresse directe';
+  String get deviceSpaceUpdateEndpoint => 'Modifier l’adresse d’appairage';
 
   @override
-  String get deviceSpaceUpdateEndpointLabel => 'Adresse directe';
+  String get deviceSpaceUpdateEndpointLabel => 'Adresse d’appairage';
 
   @override
   String get deviceSpaceUpdateEndpointHint =>
       'ex. ws://host:port/link ou host:port — utilisez le port d\'écoute actuel du pair';
 
   @override
-  String get deviceSpaceUpdateEndpointSaved => 'Adresse directe mise à jour';
+  String get deviceSpaceUpdateEndpointSaved =>
+      'Adresse d’appairage mise à jour';
 
   @override
   String deviceSpaceDirectLinkEstablished(String device) {
-    return 'Lien direct établi : $device';
+    return 'Appairé avec cet appareil : $device';
   }
 
   @override
@@ -5024,11 +5373,11 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String get devicePickerEmpty => 'Aucun appareil à proximité trouvé';
+  String get devicePickerEmpty => 'Aucun appareil disponible';
 
   @override
   String get devicePickerHint =>
-      'Connectez les deux appareils au même réseau et activez la découverte sur l\'autre appareil.';
+      'Choisissez un appareil du réseau local ou du relais, puis saisissez le code affiché sur cet appareil.';
 
   @override
   String get devicePickerManual => 'Se connecter via une adresse';
@@ -5315,6 +5664,16 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
+  String get deviceSpaceSyncOtherLinks =>
+      'Synchronisation des autres appareils';
+
+  @override
+  String get deviceSpaceSyncFailed => 'Échec de la synchronisation';
+
+  @override
+  String get deviceSpaceSyncRawError => 'Afficher l’erreur originale';
+
+  @override
   String get deviceSpaceSyncChecking => 'Recherche de modifications';
 
   @override
@@ -5359,6 +5718,227 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get deviceSpaceSyncBackground =>
       'Vous pouvez continuer à utiliser l\'application pendant la synchronisation.';
+
+  @override
+  String get chatFileDownloadTitle =>
+      'Télécharger les fichiers de la conversation';
+
+  @override
+  String get chatFileDownloadSubtitle =>
+      'Choisissez les fichiers à conserver sur cet appareil';
+
+  @override
+  String get chatFileDownloadConfirm => 'Télécharger et synchroniser';
+
+  @override
+  String get chatFileDownloadLater => 'Plus tard';
+
+  @override
+  String get chatFileDownloadEstimate => 'Téléchargement estimé';
+
+  @override
+  String chatFileDownloadCount(int count) {
+    return '$count fichiers · Pièces jointes et résultats synchronisés';
+  }
+
+  @override
+  String get chatFileDownloadAutoTitle =>
+      'Les modifications futures seront synchronisées automatiquement';
+
+  @override
+  String get chatFileDownloadAutoBody =>
+      'Les conversations du même espace de travail partagent une copie locale.';
+
+  @override
+  String get chatFileDownloadMountTitle =>
+      'Les projets montés restent sur leur appareil d’origine';
+
+  @override
+  String get chatFileDownloadMountBody =>
+      'Les dossiers de projet externes, dépendances et résultats de compilation ne sont pas copiés avec la conversation.';
+
+  @override
+  String get chatFileDownloadEstimateHint =>
+      'Estimation basée sur les métadonnées reçues ; la taille réelle peut varier. Vous pouvez consulter la conversation et la rouvrir pour télécharger plus tard.';
+
+  @override
+  String get workspaceUnboundProjectHint =>
+      'Créez directement des documents, images et petits scripts. Pour un projet, créez ou sélectionnez un espace de travail, puis montez un dossier de projet local.';
+
+  @override
+  String get workspaceMountStorageHint =>
+      'Le stockage synchronisé est destiné aux documents, images et petits scripts. Conservez les projets, dépendances et résultats de compilation dans des dossiers externes montés, sur leur appareil d’origine.';
+
+  @override
+  String peerProtocolVersion(int version) {
+    return 'Protocole v$version';
+  }
+
+  @override
+  String get deviceSpaceVersionIncompatible =>
+      'Version incompatible · Connexion indisponible';
+
+  @override
+  String get peerUnreachable =>
+      'Impossible de joindre l’appareil. Vérifiez qu’il est en ligne, son adresse, le réseau et le relais.';
+
+  @override
+  String get peerDisconnected =>
+      'La connexion avec l’appareil a été interrompue. Reconnectez-vous et réessayez.';
+
+  @override
+  String get peerAuthorizationRequired =>
+      'L’autorisation de connexion est manquante. Terminez l’appairage et vérifiez que les appareils appartiennent au même espace.';
+
+  @override
+  String get peerAccessRevoked =>
+      'L’accès a été révoqué ou désactivé par la politique de l’espace. Demandez à un administrateur de le rétablir.';
+
+  @override
+  String get peerPermissionDenied =>
+      'Votre identité n’a pas les droits nécessaires. Demandez à un administrateur de vérifier l’identité de l’appareil et ses autorisations.';
+
+  @override
+  String get peerPairingChanged =>
+      'L’appairage a changé pendant la connexion. Actualisez la liste des appareils et recommencez l’appairage.';
+
+  @override
+  String get peerAlreadyPaired =>
+      'Cet appareil est déjà appairé. Connectez-le depuis la liste des appareils.';
+
+  @override
+  String get peerPairingExpired =>
+      'Cet appairage a expiré ou a été annulé. Recommencez avec un nouveau code de confirmation.';
+
+  @override
+  String get peerPairingCodeInvalid =>
+      'Saisissez le code actuel à six chiffres affiché sur l’autre appareil.';
+
+  @override
+  String get peerPairingRateLimited =>
+      'Trop de tentatives d’appairage. Patientez, puis recommencez avec un nouveau code.';
+
+  @override
+  String get peerPairingVerificationFailed =>
+      'La vérification d’appairage a échoué. Vérifiez le code actuel sur l’autre appareil ou recommencez l’appairage.';
+
+  @override
+  String get peerInvalidConnectionCode =>
+      'Le code de connexion est invalide ou incomplet. Obtenez un nouveau code complet sur l’autre appareil.';
+
+  @override
+  String get peerConnectionCodeVersion =>
+      'Ce code utilise un format incompatible. Mettez les appareils à jour et générez un nouveau code.';
+
+  @override
+  String get peerConnectionCodeSelf =>
+      'Ce code appartient à cet appareil. Utilisez le code d’un autre appareil.';
+
+  @override
+  String get peerReceiverUnavailable =>
+      'Aucune adresse de réception n’est disponible. Activez les connexions entrantes sur l’autre appareil ou vérifiez le relais.';
+
+  @override
+  String get peerRelayUnavailable =>
+      'Le relais est indisponible. Vérifiez son adresse, son état et les identifiants d’accès.';
+
+  @override
+  String get peerSecurityFailed =>
+      'La vérification de la connexion sécurisée a échoué. Vérifiez l’adresse et l’appairage, puis recommencez si nécessaire.';
+
+  @override
+  String get peerServiceUnavailable =>
+      'Le service de connexion n’est pas prêt ou a été fermé. Rouvrez l’application et réessayez.';
+
+  @override
+  String get peerStreamLimit =>
+      'Trop de tâches utilisent cette connexion. Attendez que certaines se terminent, puis réessayez.';
+
+  @override
+  String get peerMessageLimit =>
+      'Les données dépassent la taille de message acceptée par l’autre appareil. Vérifiez la compatibilité des versions et réessayez.';
+
+  @override
+  String get peerInvalidSyncData =>
+      'Les données reçues ne respectent pas le protocole actuel. Mettez les appareils à jour ; si le problème persiste, fournissez les journaux.';
+
+  @override
+  String get peerSyncRepairFailed =>
+      'La validation ou la réparation a échoué. Conservez les fichiers originaux et vérifiez le stockage et les journaux.';
+
+  @override
+  String get peerSnapshotChanged =>
+      'L’inventaire a changé pendant la synchronisation. Réessayez pour obtenir la dernière version.';
+
+  @override
+  String get peerSyncMigrationRequired =>
+      'Le format de synchronisation de l’autre appareil doit être mis à niveau. Mettez son application à jour, rouvrez-la et réessayez.';
+
+  @override
+  String get peerSpaceChanged =>
+      'L’espace ou le point d’entrée de l’appareil a changé. Actualisez la liste et reconnectez-vous au bon espace.';
+
+  @override
+  String get peerRouteUnavailable =>
+      'Aucun itinéraire vers l’appareil n’est disponible. Vérifiez que la cible et le relais sont en ligne, puis réessayez.';
+
+  @override
+  String get peerInvalidTarget =>
+      'L’identifiant de l’appareil cible est absent ou invalide. Actualisez la liste et sélectionnez à nouveau l’appareil.';
+
+  @override
+  String get peerTargetIsLocal =>
+      'La cible sélectionnée est cet appareil. Sélectionnez un autre appareil pour établir une connexion.';
+
+  @override
+  String get peerOperationFailed =>
+      'La connexion ou la synchronisation s’est interrompue de manière inattendue. Réessayez ; si le problème persiste, fournissez les journaux pour analyse.';
+
+  @override
+  String get peerProtocolUnavailable => 'Non fournie';
+
+  @override
+  String peerErrorUnknown(String code) {
+    return 'L’opération de connexion a échoué ($code). Réessayez ; si le problème persiste, fournissez les journaux.';
+  }
+
+  @override
+  String peerProtocolEndpointVersions(
+    String firstDevice,
+    String firstVersion,
+    String secondDevice,
+    String secondVersion,
+  ) {
+    return '$firstDevice : $firstVersion · $secondDevice : $secondVersion';
+  }
+
+  @override
+  String get peerPairingProtocolIncompatible =>
+      'Les protocoles d’appairage sont incompatibles. Mettez les deux applications à jour et recommencez.';
+
+  @override
+  String get peerProtocolMismatch =>
+      'Les appareils utilisent des versions différentes du protocole de synchronisation. Mettez-les à jour vers des versions compatibles avant de synchroniser ou de changer de Core.';
+
+  @override
+  String get peerProtocolIdentityMissing =>
+      'L’autre appareil n’a pas fourni d’identifiant de protocole de synchronisation. Vérifiez sa version et reconnectez-le.';
+
+  @override
+  String peerProtocolVersions(String localVersion, String remoteVersion) {
+    return 'Protocole local : $localVersion · Protocole distant : $remoteVersion';
+  }
+
+  @override
+  String get deviceSpaceLinkHealthy => 'La connexion fonctionne normalement.';
+
+  @override
+  String get deviceSpaceLinkOffline =>
+      'Ce lien est indisponible. L’appareil peut rester accessible via d’autres liens.';
+
+  @override
+  String get deviceSpaceLinkAnnounced =>
+      'Connexion signalée par l’appareil propriétaire ; cet appareil ne peut pas l’observer directement.';
 
   @override
   String get runtimeActivityTitle => 'Tâches en arrière-plan';
@@ -5453,7 +6033,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get peerQrMethodsHint =>
-      'Appareil introuvable ? Connectez-vous avec un code QR.';
+      'Vous pouvez aussi scanner un code QR pour vous connecter et rejoindre l’espace de l’autre appareil.';
 
   @override
   String get toolParametersLabel => 'Paramètres';
@@ -7595,5 +8175,999 @@ class AppLocalizationsFr extends AppLocalizations {
       one: '$count élément',
     );
     return '$_temp0';
+  }
+
+  @override
+  String get settingsUsageTabAnalytics => 'Utilisation et vitesse';
+
+  @override
+  String get settingsUsageTabQuotas => 'Soldes et quotas';
+
+  @override
+  String get settingsUsageDeviceScopeAll => 'Tous les appareils';
+
+  @override
+  String get settingsUsageDeviceScopeLocal => 'Cet appareil';
+
+  @override
+  String get settingsUsageExportJson => 'Copier le rapport JSON';
+
+  @override
+  String get settingsUsageExportCsv => 'Copier le tableau CSV';
+
+  @override
+  String get settingsUsageExportCopied =>
+      'Rapport copié dans le presse-papiers';
+
+  @override
+  String get settingsUsageResetScopeTitle => 'Réinitialiser les statistiques';
+
+  @override
+  String get settingsUsageResetLocalOnly => 'Cet appareil uniquement';
+
+  @override
+  String get settingsUsageResetAllSpace => 'Tous les appareils du Space';
+
+  @override
+  String get settingsUsageResetScopeWarning =>
+      'La réinitialisation locale conserve les données des autres appareils ; la réinitialisation du Space efface l\'historique sur tous les appareils.';
+
+  @override
+  String get settingsUsageKpiThroughput => 'Vitesse moyenne';
+
+  @override
+  String settingsUsageKpiTtftMedian(String ttft) {
+    return 'TTFT médian : $ttft';
+  }
+
+  @override
+  String settingsUsageKpiSpeedSamples(int count) {
+    return '$count requêtes en flux';
+  }
+
+  @override
+  String get settingsUsageKpiReasoning => 'Raisonnement';
+
+  @override
+  String get settingsUsageKpiCacheWrite => 'Écriture cache';
+
+  @override
+  String settingsUsageKpiSuccessRate(int ok, int err) {
+    return '$ok ok · $err échec/annul.';
+  }
+
+  @override
+  String get settingsUsageTimelineSpeedTitle => 'Débit de génération (tok/s)';
+
+  @override
+  String settingsUsageTimelineSpeedDetail(String speed, String ttft) {
+    return 'Flux $speed tok/s · TTFT $ttft';
+  }
+
+  @override
+  String get settingsUsageTimelineNoSpeedData =>
+      'Aucune requête streaming ≥100 ms';
+
+  @override
+  String get settingsUsageAttrModels => 'Modèles';
+
+  @override
+  String get settingsUsageAttrSources => 'Fonction et source';
+
+  @override
+  String get settingsUsageAttrDevices => 'Appareils Space';
+
+  @override
+  String get settingsUsageAttrLogs => 'Journal des requêtes';
+
+  @override
+  String get settingsUsageColSpeed => 'Vitesse';
+
+  @override
+  String get settingsUsageColTtft => 'TTFT';
+
+  @override
+  String get settingsUsageColSpend => 'Coût est.';
+
+  @override
+  String get settingsUsageColShare => 'Part';
+
+  @override
+  String get settingsUsageDeviceUnknown => 'Appareil local / hérité';
+
+  @override
+  String get settingsUsageLogFilterRecent => 'Récents';
+
+  @override
+  String get settingsUsageLogFilterTopTokens => 'Pics de tokens';
+
+  @override
+  String get settingsUsageLogFilterIssues => 'Échecs / Annulés';
+
+  @override
+  String get settingsUsageLogFilterReasoning => 'Raisonnement';
+
+  @override
+  String get settingsUsageStatusCompleted => 'Terminé';
+
+  @override
+  String get settingsUsageStatusCancelled => 'Annulé';
+
+  @override
+  String get settingsUsageStatusFailed => 'Échoué';
+
+  @override
+  String get settingsUsageRequestDetailTitle => 'Télémétrie de requête';
+
+  @override
+  String settingsUsageLatencyBreakdown(String wait, String stream) {
+    return 'Attente $wait · Flux $stream';
+  }
+
+  @override
+  String get settingsQuotaProbeAll => 'Tout actualiser';
+
+  @override
+  String get settingsQuotaCheckinAll => 'Tout vérifier';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return 'Pointage lancé pour $count fournisseur(s)';
+  }
+
+  @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount expirent $when';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '$amount restants';
+  }
+
+  @override
+  String get settingsQuotaAside =>
+      'À part du forfait : l\'épuiser n\'arrête pas le compte';
+
+  @override
+  String get settingsQuotaCheckin => 'Pointer';
+
+  @override
+  String get settingsQuotaCheckinAuto => 'Pointage auto';
+
+  @override
+  String get settingsQuotaCheckinNever => 'Pas encore pointé';
+
+  @override
+  String get settingsQuotaCheckinClaimed => 'Pointé';
+
+  @override
+  String get settingsQuotaCheckinDone => 'Déjà pointé aujourd\'hui';
+
+  @override
+  String get settingsQuotaCheckinIneligible =>
+      'Ce compte ne peut pas participer au pointage';
+
+  @override
+  String get settingsQuotaCheckinInactive =>
+      'Aucun événement de pointage en ce moment';
+
+  @override
+  String get settingsQuotaCheckinCaptcha =>
+      'Le fournisseur demande un captcha : pointez dans son application';
+
+  @override
+  String get settingsQuotaCheckinOwnApp =>
+      'Seule l\'application du fournisseur peut effectuer ce pointage';
+
+  @override
+  String get settingsQuotaCheckinFailed =>
+      'Aucune réponse du fournisseur ; réessayé plus tard';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit crédits';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '$count jours d\'affilée';
+  }
+
+  @override
+  String get settingsQuotaProbeSingle => 'Actualiser';
+
+  @override
+  String get settingsQuotaProbeViaNode => 'Interroger via un nœud Space';
+
+  @override
+  String get settingsQuotaFilterAll => 'Tous';
+
+  @override
+  String get settingsQuotaFilterBalance => 'Soldes';
+
+  @override
+  String get settingsQuotaFilterSubscription => 'Forfaits';
+
+  @override
+  String get settingsQuotaFilterLocal => 'Local';
+
+  @override
+  String get settingsQuotaFilterBudget => 'Budgets & Console';
+
+  @override
+  String get settingsQuotaRemainingLabel => 'Solde restant';
+
+  @override
+  String get settingsQuotaCashLabel => 'Payant';
+
+  @override
+  String get settingsQuotaGrantedLabel => 'Offert';
+
+  @override
+  String get settingsQuotaUsedLabel => 'Utilisé';
+
+  @override
+  String get settingsQuotaDailyUsedLabel => 'Aujourd\'hui';
+
+  @override
+  String get settingsQuotaMonthlyUsedLabel => 'Ce mois';
+
+  @override
+  String settingsQuotaKeyPoolCount(int count) {
+    return '$count clés pool';
+  }
+
+  @override
+  String get settingsQuotaStatusOk => 'Actif';
+
+  @override
+  String get settingsQuotaStatusUnauthorized => 'Non autorisé';
+
+  @override
+  String get settingsQuotaStatusError => 'Erreur';
+
+  @override
+  String get settingsQuotaStatusStale => 'Non interrogé';
+
+  @override
+  String get settingsQuotaStatusUnsupported => 'Pas d\'API solde';
+
+  @override
+  String settingsQuotaProbedBy(String device, String time) {
+    return 'Interrogé par $device · $time';
+  }
+
+  @override
+  String get settingsQuotaOpenConsole => 'Console';
+
+  @override
+  String get settingsQuotaProtocolConfig => 'Protocole';
+
+  @override
+  String get settingsQuotaSetBudget => 'Plafond mensuel';
+
+  @override
+  String get settingsQuotaEditBudget => 'Modifier le budget';
+
+  @override
+  String settingsQuotaBudgetProgress(String spent, String limit) {
+    return '$spent / $limit ce cycle';
+  }
+
+  @override
+  String get settingsQuotaBudgetExceeded => 'Seuil d\'alerte budget atteint';
+
+  @override
+  String get settingsQuotaDialogBudgetLimit => 'Plafond mensuel';
+
+  @override
+  String get settingsQuotaDialogResetDay => 'Jour de réinitialisation (1-28)';
+
+  @override
+  String get settingsQuotaDialogAlertPct => 'Seuil d\'alerte (%)';
+
+  @override
+  String get settingsQuotaDialogProtocolLabel => 'Protocole de requête';
+
+  @override
+  String get settingsQuotaDialogCustomPath => 'Chemin ou URL personnalisé';
+
+  @override
+  String get settingsQuotaDialogAmountJsonPath => 'Chemin JSON montant';
+
+  @override
+  String get settingsQuotaDialogCurrencyJsonPath => 'Chemin JSON devise';
+
+  @override
+  String get settingsQuotaDialogClear => 'Supprimer';
+
+  @override
+  String get settingsQuotaEmptyProviders => 'Aucun fournisseur configuré';
+
+  @override
+  String get settingsQuotaLocalZeroCost => 'Inférence locale · Zéro frais API';
+
+  @override
+  String get settingsUsageColStatus => 'Statut';
+
+  @override
+  String get settingsUsageColTime => 'Heure';
+
+  @override
+  String get settingsUsageModeStream => 'Flux';
+
+  @override
+  String get settingsUsageModeNonStream => 'Standard';
+
+  @override
+  String get settingsUsageTopModelsTitle => 'Répartition modèles et tokens';
+
+  @override
+  String get settingsUsageTokenMixLabel => 'Composition des tokens';
+
+  @override
+  String get settingsUsageDirectInputLabel => 'Entrée directe';
+
+  @override
+  String get settingsUsageNoModelsInRange =>
+      'Aucun trafic modèle sur cette période';
+
+  @override
+  String get settingsUsageKpiNoPriceHint => 'Tarifs modèle non trouvés';
+
+  @override
+  String get settingsUsageKpiStreamHint => 'Requiert flux ≥100 ms';
+
+  @override
+  String settingsUsageHeatmapWeeks(int weeks) {
+    return 'Activité sur $weeks sem.';
+  }
+
+  @override
+  String get settingsQuotaSummaryTotalRemaining => 'Solde suivi';
+
+  @override
+  String settingsQuotaSummaryProviders(int ready, int total) {
+    return '$ready actifs · $total configurés';
+  }
+
+  @override
+  String settingsQuotaSummaryAlertCount(int count) {
+    return '$count alertes';
+  }
+
+  @override
+  String settingsUsageHeatmapSubtitle(int weeks) {
+    return 'Activité quotidienne sur les $weeks dernières semaines';
+  }
+
+  @override
+  String get settingsUsageHeatmapMetricTokens => 'Tokens';
+
+  @override
+  String get settingsUsageHeatmapMetricRequests => 'Requêtes';
+
+  @override
+  String get settingsUsageHeatmapMetricCost => 'Coût';
+
+  @override
+  String get settingsUsageWeekdayMon => 'Lun';
+
+  @override
+  String get settingsUsageWeekdayWed => 'Mer';
+
+  @override
+  String get settingsUsageWeekdayFri => 'Ven';
+
+  @override
+  String get settingsUsageWeekdaySun => 'Dim';
+
+  @override
+  String get peerRelayReceiving => 'Relais';
+
+  @override
+  String get peerRelayReceivingHint =>
+      'Après autorisation du serveur, les appareils ayant le même jeton de groupe apparaissent dans Ajouter un appareil. Effacez l’adresse pour désactiver.';
+
+  @override
+  String get peerRelayServer => 'Adresse du relais';
+
+  @override
+  String get peerRelayRegistrationToken => 'Jeton d’accès au serveur';
+
+  @override
+  String get peerRelayRegistrationTokenHint =>
+      'Fourni par l’administrateur du relais pour autoriser son utilisation. Laissez vide pour conserver le jeton enregistré.';
+
+  @override
+  String get peerRelayDevice => 'Découvert via le relais';
+
+  @override
+  String get peerRelayDiscoveryToken => 'Jeton du groupe de découverte';
+
+  @override
+  String get peerRelayDiscoveryTokenHint =>
+      'Choisissez une valeur. Les appareils ayant la même valeur se découvrent, sans inscription sur le serveur.';
+
+  @override
+  String get peerRelayDiscoveryTokenInvalid =>
+      'Saisissez un jeton de groupe (1 à 256 octets).';
+
+  @override
+  String get appUpdateDownloadOptions => 'Options de téléchargement';
+
+  @override
+  String get appUpdateDownloadSource => 'Source de téléchargement';
+
+  @override
+  String get appUpdateSourceAutomatic => 'Automatique (recommandé)';
+
+  @override
+  String get appUpdateSourceDirect => 'GitHub direct';
+
+  @override
+  String get appUpdateSourceHelp =>
+      'Le choix manuel utilise uniquement cette source. Changer de source relance le téléchargement.';
+
+  @override
+  String get appUpdateBrowserDownload =>
+      'Télécharger le programme complet dans le navigateur';
+
+  @override
+  String get appUpdateBrowserDirectHelp =>
+      'Téléchargez directement depuis GitHub dans votre navigateur, puis installez manuellement.';
+
+  @override
+  String get appUpdateBrowserSourceHelp =>
+      'Téléchargez depuis la source choisie dans votre navigateur, puis installez manuellement.';
+
+  @override
+  String get appUpdateBrowserOpened =>
+      'Téléchargement ouvert dans le navigateur';
+
+  @override
+  String get appUpdateBrowserOpenedHelp =>
+      'Terminez le téléchargement dans votre navigateur, puis ouvrez le programme d’installation. Le téléchargement dans l’application est arrêté ; sa progression dans le navigateur ne s’affiche pas ici.';
+
+  @override
+  String get appUpdateDownloadInApp => 'Télécharger dans l’application';
+
+  @override
+  String get extensionQuickOpen => 'Ouvrir les détails';
+
+  @override
+  String get extensionQuickHideFromAi => 'Masquer à l’IA';
+
+  @override
+  String get extensionQuickShowToAi => 'Rendre visible à l’IA';
+
+  @override
+  String get extensionQuickUpdate => 'Mettre à jour';
+
+  @override
+  String get extensionQuickCopyId => 'Copier l’identifiant';
+
+  @override
+  String get extensionQuickIdCopied => 'Identifiant copié';
+
+  @override
+  String get creatorSignOutDescription =>
+      'Après déconnexion, vous ne pourrez plus publier ni gérer le contenu du marché. Les extensions installées ne seront pas affectées et vous pourrez vous reconnecter à tout moment.';
+
+  @override
+  String get creatorGithubConnected => 'GitHub connecté';
+
+  @override
+  String get creatorSignInHeading =>
+      'Connectez-vous à GitHub et commencez à créer';
+
+  @override
+  String get creatorSignInDescription =>
+      'Publiez des extensions, des compétences et des MCP, suivez les évaluations et recevez les notifications de commentaires et d’évaluation.';
+
+  @override
+  String get creatorSignInGithub => 'Se connecter à GitHub';
+
+  @override
+  String get settingsSectionAdd => 'Ajouter';
+
+  @override
+  String get settingsAppearanceHue => 'Teinte';
+
+  @override
+  String get settingsAppearanceSaturation => 'Saturation';
+
+  @override
+  String get settingsAppearanceBrightness => 'Luminosité';
+
+  @override
+  String get settingsAppearancePresets => 'Préréglages';
+
+  @override
+  String get settingsModelAddProvider => 'Ajouter un fournisseur de modèles';
+
+  @override
+  String get settingsModelCurrentMain => 'Modèle principal actuel';
+
+  @override
+  String settingsModelContextLengthValue(String value) {
+    return 'Longueur du contexte : $value';
+  }
+
+  @override
+  String settingsModelFollowingMainCount(int following, int total) {
+    return '$following/$total suivent le modèle principal';
+  }
+
+  @override
+  String settingsModelAdvancedConfigurations(int count) {
+    return 'Plus de configurations avancées et multimodales ($count)';
+  }
+
+  @override
+  String settingsModelIndependentConfigurations(int count) {
+    return '$count configurations indépendantes';
+  }
+
+  @override
+  String get a2aTaskTitle => 'Tâche A2A';
+
+  @override
+  String get a2aTaskMessage => 'Tâche ou message complémentaire';
+
+  @override
+  String get a2aTaskIdOptional => 'ID de tâche (vide pour une nouvelle tâche)';
+
+  @override
+  String get a2aContextIdOptional => 'ID de contexte (facultatif)';
+
+  @override
+  String get a2aQueryTask => 'Consulter la tâche';
+
+  @override
+  String get a2aRequestCancel => 'Demander l’annulation';
+
+  @override
+  String get a2aHeadersInvalid =>
+      'Les en-têtes doivent être un objet JSON de chaînes';
+
+  @override
+  String get a2aAdd => 'Ajouter A2A';
+
+  @override
+  String get a2aEdit => 'Modifier A2A';
+
+  @override
+  String get a2aImportDescription =>
+      'Connectez d’autres agents pour collaborer. Les connexions sont gérées comme des extensions.';
+
+  @override
+  String get a2aServiceAddress => 'Adresse du service';
+
+  @override
+  String get a2aJsonConfig => 'Configuration JSON';
+
+  @override
+  String get a2aConfig => 'Configuration A2A';
+
+  @override
+  String get a2aIdHelp =>
+      'Lettres, chiffres, points, traits de soulignement ou tirets ; le paquet est nommé a2a.ID';
+
+  @override
+  String get a2aAddressLabel => 'Adresse du service ou de la carte Agent';
+
+  @override
+  String get a2aHeadersLabel => 'En-têtes (JSON)';
+
+  @override
+  String get a2aHeadersHelp =>
+      'Ajoutez des en-têtes d’authentification tels que Authorization';
+
+  @override
+  String get a2aReadCard => 'Lire la carte Agent';
+
+  @override
+  String get a2aImportFile => 'Importer depuis un fichier de configuration';
+
+  @override
+  String get a2aProcessing => 'Traitement…';
+
+  @override
+  String get skillImportTitle => 'Ajouter une compétence';
+
+  @override
+  String get skillImportDirect => 'Saisie manuelle';
+
+  @override
+  String get skillImportRepository => 'URL du dépôt';
+
+  @override
+  String get skillImportId => 'ID de compétence';
+
+  @override
+  String get skillImportDescription => 'Description';
+
+  @override
+  String get skillImportContent => 'Contenu';
+
+  @override
+  String get skillImportContentHint =>
+      'Rédigez les instructions d’utilisation de cette compétence';
+
+  @override
+  String get skillImportChooseZip => 'Sélectionnez un fichier ZIP';
+
+  @override
+  String get skillImportImportedNotLoaded =>
+      'Les fichiers ont été importés mais n’ont pas pu être chargés. Actualisez la liste des extensions et consultez les erreurs d’analyse.';
+
+  @override
+  String skillImportAttachmentCount(int count) {
+    return 'Pièces jointes $count';
+  }
+
+  @override
+  String skillImportLoadFailed(String errors) {
+    return 'Échec du chargement des compétences :\n$errors';
+  }
+
+  @override
+  String skillImportNoneAdded(String result) {
+    return 'Aucune nouvelle compétence importée : $result';
+  }
+
+  @override
+  String get chatIntroGreeting => 'Comment puis-je vous aider ?';
+
+  @override
+  String get chatIntroSubtitle => 'Votre nouvelle conversation est prête';
+
+  @override
+  String get chatPreviousVariant => 'Variante précédente';
+
+  @override
+  String get chatNextVariant => 'Variante suivante';
+
+  @override
+  String get chatScrollToBottom => 'Aller en bas';
+
+  @override
+  String get chatContextCheckpoint => 'Point de contrôle du contexte';
+
+  @override
+  String chatSummaryTimingAndTokens(
+    String summary,
+    int duration,
+    String input,
+    String output,
+  ) {
+    return '$summary · $duration s · Entrée $input Sortie $output';
+  }
+
+  @override
+  String chatSummaryTiming(String summary, int duration) {
+    return '$summary · $duration s';
+  }
+
+  @override
+  String chatSummaryTokens(String summary, String input, String output) {
+    return '$summary · Entrée $input Sortie $output';
+  }
+
+  @override
+  String get spaceGraphRelationships => 'Relations entre appareils';
+
+  @override
+  String get spaceGraphTopology => 'Topologie des connexions';
+
+  @override
+  String get spaceGraphShowTopology => 'Explorer les connexions';
+
+  @override
+  String get spaceGraphShowRelationships => 'Retour aux relations';
+
+  @override
+  String get spaceGraphDeviceDetails =>
+      'Voir les détails de l’appareil et des connexions';
+
+  @override
+  String get spaceGraphRelationshipsHint =>
+      'Survolez ou sélectionnez un appareil · Sélectionnez le centre pour explorer les connexions';
+
+  @override
+  String get spaceGraphTopologyHint =>
+      'Bleu : appairé · Turquoise : automatique · État des pointillés dans les détails';
+
+  @override
+  String get spaceGraphPairedConnection => 'Connexion associée';
+
+  @override
+  String get spaceGraphAutomaticConnection =>
+      'Connexion automatique de l’espace';
+
+  @override
+  String spaceGraphActiveConnections(int count) {
+    return '$count liens locaux';
+  }
+
+  @override
+  String get spaceGraphEmpty =>
+      'Votre espace est prêt. Connectez un autre appareil pour commencer.';
+
+  @override
+  String spaceGraphDeviceCount(int count) {
+    return '$count appareils';
+  }
+
+  @override
+  String get spaceGraphCompactRelationshipsHint =>
+      'Touchez un appareil pour les détails · Touchez le centre pour les connexions';
+
+  @override
+  String get spaceGraphCompactTopologyHint =>
+      'Bleu : appairé · Turquoise : auto · Pointillés : voir détails';
+
+  @override
+  String get spaceGraphNoConnections => 'Aucune connexion enregistrée';
+
+  @override
+  String spaceGraphProtocolVersion(int version) {
+    return 'Protocole v$version';
+  }
+
+  @override
+  String get spaceGraphOnline => 'Connecté';
+
+  @override
+  String get spaceGraphConnecting => 'Établissement du lien local';
+
+  @override
+  String get spaceGraphOffline => 'Non connecté';
+
+  @override
+  String get spaceGraphVersionMismatch =>
+      'Version incompatible · Connexion indisponible';
+
+  @override
+  String get spaceGraphAnnounced => 'Signalé par un pair';
+
+  @override
+  String get spaceGraphUnknown => 'Inconnu';
+
+  @override
+  String get extensionScopeChoose => 'Choisir l’emplacement';
+
+  @override
+  String get extensionScopeDevice => 'Cet appareil uniquement';
+
+  @override
+  String get extensionScopeDeviceDescription =>
+      'Le contenu et la configuration restent sur cet appareil et ne sont pas synchronisés.';
+
+  @override
+  String get extensionScopeSpace => 'Espace d’appareils';
+
+  @override
+  String get extensionScopeSpaceDescription =>
+      'Le contenu, la configuration et l’état d’activation sont synchronisés avec les autres appareils de l’espace. Les secrets de la configuration sont également partagés.';
+
+  @override
+  String chatAttachmentHostError(String error) {
+    return 'Impossible de lire les capacités de l’hôte pour les pièces jointes : $error';
+  }
+
+  @override
+  String chatAttachmentAddError(String error) {
+    return 'Impossible d’ajouter la pièce jointe : $error';
+  }
+
+  @override
+  String chatAttachmentFileError(String name, String error) {
+    return 'Impossible d’ajouter la pièce jointe $name : $error';
+  }
+
+  @override
+  String get chatCannotRollback => 'Impossible d’annuler les modifications';
+
+  @override
+  String get chatCannotEditAndResend => 'Impossible de modifier et renvoyer';
+
+  @override
+  String get chatWorkspaceSnapshotOverwritten =>
+      'Seules les dernières modifications de l’espace de travail peuvent être restaurées. L’instantané de ce message a été remplacé par des modifications ultérieures ; utilisez Git pour gérer les fichiers.';
+
+  @override
+  String get chatRegenerateBusy =>
+      'Cette conversation est en cours de traitement. Attendez la fin avant de régénérer.';
+
+  @override
+  String chatInsertSummaryError(String error) {
+    return 'Impossible d’insérer le résumé : $error';
+  }
+
+  @override
+  String get creatorPending => 'En attente d’examen';
+
+  @override
+  String get creatorApproved => 'Approuvé';
+
+  @override
+  String get creatorChangesRequested => 'Modifications demandées';
+
+  @override
+  String get creatorRejected => 'Refusé';
+
+  @override
+  String get creatorWithdrawn => 'Retiré';
+
+  @override
+  String get creatorReasonMetadataIncomplete => 'Métadonnées incomplètes';
+
+  @override
+  String get creatorReasonInstallInvalid =>
+      'Configuration d’installation invalide';
+
+  @override
+  String get creatorReasonRepositoryUnreachable => 'Dépôt inaccessible';
+
+  @override
+  String get creatorReasonRepositoryInvalid => 'Contenu du dépôt non conforme';
+
+  @override
+  String get creatorReasonEntryUnusable => 'Élément inutilisable';
+
+  @override
+  String get creatorReasonLowQuality => 'Qualité insuffisante';
+
+  @override
+  String get creatorReasonAiHallucination =>
+      'Problèmes d’hallucination de l’IA';
+
+  @override
+  String get creatorReasonSecurityRisk => 'Risque de sécurité';
+
+  @override
+  String get creatorReasonDuplicate => 'Soumission en double';
+
+  @override
+  String get creatorReasonPolicyViolation =>
+      'Violation des règles de la plateforme';
+
+  @override
+  String get creatorNotListed => 'Non publié';
+
+  @override
+  String get creatorPendingListing => 'Publication en attente';
+
+  @override
+  String get creatorPublished => 'Publié';
+
+  @override
+  String get creatorSubmitted => 'Soumis';
+
+  @override
+  String get creatorReviewDetails => 'Détails de l’examen';
+
+  @override
+  String get creatorRemove => 'Retirer';
+
+  @override
+  String get creatorPublishVersion => 'Publier une nouvelle version';
+
+  @override
+  String get creatorSubmitRevision => 'Soumettre une version modifiée';
+
+  @override
+  String get creatorConfirmRemove => 'Confirmer le retrait';
+
+  @override
+  String creatorCooldownHoursMinutes(int hours, int minutes) {
+    return '$hours h $minutes min';
+  }
+
+  @override
+  String creatorCooldownHours(int hours) {
+    return '$hours h';
+  }
+
+  @override
+  String creatorCooldownMinutes(int minutes) {
+    return '$minutes min';
+  }
+
+  @override
+  String creatorUpdatedAt(String kind, String date) {
+    return '$kind · Mis à jour le $date';
+  }
+
+  @override
+  String creatorRevisionCooldown(String duration) {
+    return 'L’envoi d’une version modifiée est encore en attente. Patientez $duration.';
+  }
+
+  @override
+  String creatorWithdrawMessage(String title) {
+    return '« $title » sera retiré du marché et ne pourra plus être trouvé ni installé. Votre dépôt sera conservé et vous pourrez publier une nouvelle version pour le remettre en ligne.';
+  }
+
+  @override
+  String get skillImportZipButton => 'Sélectionner un fichier ZIP';
+
+  @override
+  String get extensionDependencyIssues =>
+      'Problèmes de dépendances des plugins';
+
+  @override
+  String extensionDependencyIssueTitle(String pluginName, String status) {
+    return '$pluginName · $status';
+  }
+
+  @override
+  String get extensionDependencyMissing => 'Non installé';
+
+  @override
+  String get extensionDependencyDisabled => 'Non activé';
+
+  @override
+  String get extensionDependencyIncompatible => 'Version incompatible';
+
+  @override
+  String get extensionDependencyUnresolved => 'Dépendance non résolue';
+
+  @override
+  String get extensionDependencySuspended => 'Dépendance en pause';
+
+  @override
+  String get extensionDependencySuspendedBy =>
+      'Mis en pause par un autre plugin';
+
+  @override
+  String get extensionDependencyMissingDescription =>
+      'Ce plugin requis n’est pas installé.';
+
+  @override
+  String get extensionDependencyDisabledDescription =>
+      'Le plugin requis est installé, mais n’est pas activé.';
+
+  @override
+  String get extensionDependencyIncompatibleDescription =>
+      'La version du plugin requis ne respecte pas la plage déclarée dans le manifeste.';
+
+  @override
+  String get extensionDependencyUnresolvedDescription =>
+      'Le plugin requis a une dépendance circulaire ou non satisfaite. Le chargement du plugin actuel est arrêté.';
+
+  @override
+  String get extensionDependencySuspendedDescription =>
+      'Le plugin requis est mis en pause par l’espace de travail actif. Désactiver cet espace restaure son état d’activation précédent.';
+
+  @override
+  String extensionDependencySuspendedByDescription(String pluginName) {
+    return 'Mis en pause par l’espace de travail de « $pluginName ». Les données du plugin et son état d’activation précédent sont conservés.';
+  }
+
+  @override
+  String extensionDependencyMinVersion(String version) {
+    return 'Version requise ≥ $version';
+  }
+
+  @override
+  String extensionDependencyMaxVersion(String version) {
+    return 'Version requise ≤ $version';
+  }
+
+  @override
+  String extensionDependencyInstalledVersion(String version) {
+    return 'Version installée : v$version';
+  }
+
+  @override
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  ) {
+    return '$description $versions';
   }
 }

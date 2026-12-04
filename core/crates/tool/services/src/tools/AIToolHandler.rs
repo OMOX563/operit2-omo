@@ -3,7 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 
-use operit_host_api::HostEnvironmentDescriptor;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use operit_host_api::{
+    HostEnvironmentDescriptor, HttpHost, HttpResponseHead, HttpStreamChunkCallback,
+    HttpStreamClosedCallback, HttpStreamHost, HttpStreamResponseCallback,
+};
 use operit_host_api::HostManager::HostManager;
 use operit_link::{CoreCallRequest, CoreEventStream, CoreWatchRequest};
 use operit_plugin_sdk::javascript::{
@@ -66,15 +71,23 @@ pub(crate) struct CoreRoutePush {
 }
 
 /// Serializes a decorated invocation with an engine-authenticated package owner.
-fn toolPkgRouteArguments(owner: Option<String>, method: String, args: Value) -> Result<operit_link::CoreValue, String> {
+fn toolPkgRouteArguments(
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    owner: Option<String>,
+    method: String,
+    args: Value,
+) -> Result<operit_link::CoreValue, String> {
     let owner = owner.ok_or("Plugin routes require an authenticated engine")?;
-    crate::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&owner)?;
+    crate::tools::packTool::ToolPkgRouteRuntime::requireSpacePackageForStorage(storageHost, &owner)?;
     let mut args = args.as_object().cloned().ok_or("Plugin route arguments must be an object")?;
     if args.contains_key("packageName") || args.contains_key("methodName") { return Err("Plugin route envelope cannot override authenticated identity".into()); }
     args.insert("packageName".into(), Value::String(owner));
     args.insert("methodName".into(), Value::String(method));
     operit_link::toCoreValue(Value::Object(args)).map_err(|error| error.to_string())
 }
+
+const MAX_JS_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_JS_HTTP_STREAM_CHUNKS: i32 = 65_536;
 
 #[derive(Clone)]
 pub struct AIToolHandler {
@@ -87,6 +100,7 @@ pub struct AIToolHandler {
     pub(crate) chatObservations: Arc<Mutex<BTreeMap<String, JsAsyncIterable<ChatSendEvent>>>>,
     pub(crate) coreRoutePushes: Arc<Mutex<BTreeMap<String, Arc<CoreRoutePush>>>>,
     pub(crate) coreRouteWatches: Arc<Mutex<BTreeMap<String, Arc<CoreRouteWatch>>>>,
+    httpResponseStreams: Arc<Mutex<BTreeMap<String, Arc<Mutex<JsHttpStreamState>>>>>,
     pub(crate) invocationSnapshot: crate::ToolExecutionManager::ToolInvocationSnapshot,
 }
 
@@ -115,7 +129,38 @@ pub struct AIToolHandlerState {
     packageManager: Option<Arc<Mutex<RuntimePackageManager>>>,
 }
 
+/// Owns one provider-only HTTP response stream until its terminal Host callback.
+struct JsHttpStreamState {
+    httpHost: Arc<dyn HttpHost>,
+    responseHead: Option<HttpResponseHead>,
+    body: Vec<u8>,
+    pendingUtf8: Vec<u8>,
+    chunkIndex: i32,
+    receivedBytes: i64,
+    terminal: bool,
+    completion: Option<tokio::sync::oneshot::Sender<Result<Value, String>>>,
+    onIntermediateResult: Arc<dyn Fn(Value) + Send + Sync>,
+}
+
 impl AIToolHandler {
+    /// Returns this handler's runtime storage host.
+    fn extensionStoreHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool handler requires the runtime storage host")
+    }
+
+    /// Opens the extension store through this handler's own runtime storage host.
+    fn extensionStore(&self) -> operit_store::ExtensionStore::ExtensionStore {
+        operit_store::ExtensionStore::ExtensionStore::new(
+            self.getContext()
+                .runtimeStorageHost
+                .clone()
+                .expect("Tool handler requires the runtime storage host"),
+        )
+    }
+
     /// Creates one scope-owned directory through the filesystem Host without package manager locks.
     fn createPackageConfigDirectory(
         &self,
@@ -184,6 +229,7 @@ impl AIToolHandler {
 
     /// Creates an isolated tool handler with explicit runtime dependencies.
     pub fn new(context: HostManager, runtimeDependencies: ToolRuntimeDependencies) -> Self {
+        let toolPermissionSystem = ToolPermissionSystem::withStorage(context.runtimeStorageHost.clone().expect("Tool permissions require runtime storage"));
         Self {
             inner: Arc::new(Mutex::new(AIToolHandlerState {
                 packageExecutions: Default::default(),
@@ -193,13 +239,14 @@ impl AIToolHandler {
                 context,
                 runtimeDependencies,
                 hooks: Vec::new(),
-                toolPermissionSystem: ToolPermissionSystem::getInstance(),
+                toolPermissionSystem,
                 packageManager: None,
             })),
             authenticatedExtensionOwner: None,
             invocationSnapshot: crate::ToolExecutionManager::ToolInvocationSnapshot::default(),
             deviceTransportScope: Default::default(),
             chatObservations: Arc::new(Mutex::new(BTreeMap::new())),
+            httpResponseStreams: Arc::new(Mutex::new(BTreeMap::new())),
             coreRoutePushes: Default::default(),
             coreRouteWatches: Arc::new(Mutex::new(BTreeMap::new())),
             webSocketSession: Default::default(),
@@ -262,6 +309,14 @@ impl AIToolHandler {
             .expect("AIToolHandler mutex poisoned")
             .toolPermissionSystem
             .clone()
+    }
+
+    /// Returns the stable per-runtime identity used to key owner-scoped registries.
+    ///
+    /// Cloned handlers share one identity; separately assembled runtimes never collide.
+    #[allow(non_snake_case)]
+    pub fn registryKey(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
     }
 
     /// Adds a tool lifecycle hook when a hook with the same id is not already registered.
@@ -420,6 +475,33 @@ impl AIToolHandler {
 
     /// Returns the host manager associated with this handler.
     #[allow(non_snake_case)]
+    /// Admits an HTTP call that names a TLS profile: only a package that declares
+    /// `network.tls_profiles` in its manifest may present another program's TLS client, and
+    /// never the model, whose calls carry no owner.
+    fn admitTlsProfile(&self, tls_profile: Option<&serde_json::Value>) -> Result<(), String> {
+        if tls_profile.is_none_or(serde_json::Value::is_null) {
+            return Ok(());
+        }
+        let owner = self
+            .authenticatedExtensionOwner
+            .as_deref()
+            .ok_or("tls_profile is only available to a package that declares network.tls_profiles")?;
+        let manager = self.getOrCreatePackageManager();
+        let registry = manager.lock().map_err(|_| "Package registry is unavailable".to_string())?;
+        let declared = registry
+            .getEnabledToolPkgContainerRuntimes()
+            .into_iter()
+            .find(|plugin| plugin.packageName == owner)
+            .ok_or_else(|| format!("ToolPkg extension owner is disabled: {owner}"))?
+            .networkTlsProfiles;
+        if !declared {
+            return Err(format!(
+                "{owner} does not declare network.tls_profiles, so its HTTP calls cannot name a TLS profile"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn getContext(&self) -> HostManager {
         self.inner
             .lock()
@@ -617,7 +699,7 @@ impl AIToolHandler {
             return;
         };
         let name = attributes.get("name").map(String::as_str);
-        let target = if matches!(name, Some("proxy" | "package_proxy")) {
+        let target = if matches!(name, Some("package_proxy")) {
             xml.children
                 .iter()
                 .find(|child| {
@@ -687,24 +769,7 @@ impl AIToolHandler {
             RuntimePackageManager::prepareMcpPackage(&manager, packageName.trim()).await?;
         }
         if self.hasToolExecutor(toolName) {
-            if let Some((packageName, _)) = toolName.split_once(':') {
-                let packageName = packageName.trim();
-                if !packageName.is_empty() {
-                    let packageManager = self.getOrCreatePackageManager();
-                    let isMcpAvailable = packageManager
-                        .lock()
-                        .expect("package manager mutex poisoned")
-                        .getAvailableServerPackages()
-                        .contains_key(packageName);
-                    if isMcpAvailable && !self.isMcpServiceActive(packageName) {
-                        let _ = packageManager
-                            .lock()
-                            .expect("package manager mutex poisoned")
-                            .usePackage(packageName);
-                    }
-                }
-            }
-            return Ok(self.hasToolExecutor(toolName));
+            return Ok(true);
         }
 
         self.registerDefaultTools();
@@ -712,45 +777,19 @@ impl AIToolHandler {
             return Ok(true);
         }
 
-        if let Some((packageName, _)) = toolName.split_once(':') {
-            let packageName = packageName.trim();
-            if !packageName.is_empty() {
-                let packageManager = self.getOrCreatePackageManager();
-                let selectedPackage = {
-                    let mut guard = packageManager
-                        .lock()
-                        .expect("package manager mutex poisoned");
-                    let isPackageAvailable = guard.getAvailablePackages().contains_key(packageName);
-                    let isMcpAvailable =
-                        guard.getAvailableServerPackages().contains_key(packageName);
-                    if isPackageAvailable || isMcpAvailable {
-                        let _ = guard.usePackage(packageName);
-                        guard
-                            .getEffectivePackageTools(packageName)
-                            .filter(|package| !guard.isToolPkgContainer(&package.name))
-                    } else {
-                        None
-                    }
-                };
-                if let Some(selectedPackage) = selectedPackage {
-                    self.registerPackageTools(packageManager, selectedPackage);
-                }
-            }
+        let Some((packageName, _)) = toolName.split_once(':') else { return Ok(false); };
+        let packageManager = self.getOrCreatePackageManager();
+        let selectedPackage = {
+            let mut guard = packageManager.lock().expect("package manager mutex poisoned");
+            let _ = guard.usePackage(packageName.trim());
+            guard.getEffectivePackageTools(packageName.trim())
+                .filter(|package| !guard.isToolPkgContainer(&package.name))
+        };
+        if let Some(selectedPackage) = selectedPackage {
+            self.registerPackageTools(packageManager, selectedPackage);
         }
 
         Ok(self.hasToolExecutor(toolName))
-    }
-
-    #[allow(non_snake_case)]
-    fn isMcpServiceActive(&self, packageName: &str) -> bool {
-        let mcpManager = MCPManager::getInstance(self.getContext());
-        let Some(client) = mcpManager.getClientForMetadata(packageName) else {
-            return false;
-        };
-        client
-            .getServiceInfo()
-            .map(|info| info.active && info.ready)
-            .unwrap_or(false)
     }
 
     /// Registers package targets once without capturing an execution caller.
@@ -938,7 +977,7 @@ impl AIToolHandler {
                 "{parameterName} parameter is required"
             )));
         }
-        if operit_tools::runtime_support::splitQualifiedVfsPath(path).is_some() {
+        if operit_vfs::VfsPath::splitNodePath(path).is_some() {
             // Qualified `node:` paths execute on the target device under its own
             // capability mode, so the local workspace boundary does not apply.
             // Cross-node transfers are rejected by the file tools themselves.
@@ -967,31 +1006,19 @@ impl AIToolHandler {
             "File tool execution requires its runtime VFS".to_string()
         ))?;
         let filesystem = host.vfs().map_err(WorkspaceBoundaryError::InvalidRequest)?;
-        let qualifiedDirectory = runtimeContext.workspacePath.as_deref().and_then(operit_tools::runtime_support::splitQualifiedVfsPath);
-        let localNode = if qualifiedDirectory.is_some() || workspaceFolders.iter().any(|folder| operit_tools::runtime_support::splitQualifiedVfsPath(folder).is_some()) {
+        let qualifiedDirectory = runtimeContext.workspacePath.as_deref().and_then(operit_vfs::VfsPath::splitNodePath);
+        let localNode = if qualifiedDirectory.is_some() || workspaceFolders.iter().any(|folder| operit_vfs::VfsPath::splitNodePath(folder).is_some()) {
             let storage = host.runtimeStorageHost.clone().ok_or_else(|| WorkspaceBoundaryError::InvalidRequest("Runtime storage is required for workspace ownership".into()))?;
             Some(operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage).identity()
                 .map_err(WorkspaceBoundaryError::InvalidRequest)?.nodeId)
         } else {
             None
         };
-        let directory = match qualifiedDirectory {
-            Some((owner, directory)) => {
-                if Some(owner) != localNode.as_deref() && !path.starts_with('/') && path.as_bytes().get(1) != Some(&b':') {
-                    return Ok(());
-                }
-                Some(directory)
-            }
-            None => runtimeContext.workspacePath.as_deref(),
-        };
-        let path = filesystem.resolveResourcePath(directory, path)
+        let address = operit_vfs::VfsPath::resolveAddress(runtimeContext.workspacePath.as_deref(), path)
             .map_err(WorkspaceBoundaryError::InvalidRequest)?;
+        let Some(path) = operit_vfs::VfsPath::localPath(&address, localNode.as_deref()) else { return Ok(()); };
         for folder in &workspaceFolders {
-            let folder = match operit_tools::runtime_support::splitQualifiedVfsPath(folder) {
-                Some((owner, path)) if Some(owner) == localNode.as_deref() => path,
-                Some(_) => continue,
-                None => folder.as_str(),
-            };
+            let Some(folder) = operit_vfs::VfsPath::localPath(folder, localNode.as_deref()) else { continue; };
             if filesystem.isWithin(folder, &path).map_err(WorkspaceBoundaryError::InvalidRequest)? {
                 return Ok(());
             }
@@ -1011,15 +1038,15 @@ impl AIToolHandler {
         policy: ToolExecutionPolicy,
     ) -> Result<Vec<ToolResult>, String> {
         let context = ToolInvocationContext::capture(self.clone());
-        if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
-            if let Ok(target) = request.resolveTarget(&context) {
+        if matches!(policy, ToolExecutionPolicy::Ai) {
+            if let Ok(target) = request.resolveTarget() {
                 if target.name.split_once(':').is_some() {
                     return self.executePackageInBackground(request, policy, context, target.name).await;
                 }
             }
         }
-        let batchTurn = if matches!(policy, ToolExecutionPolicy::Ai { .. })
-            && request.resolveTarget(&context).is_ok_and(|target| target.name != "package_wait") {
+        let batchTurn = if matches!(policy, ToolExecutionPolicy::Ai)
+            && request.resolveTarget().is_ok_and(|target| target.name != "package_wait") {
             ToolExecutionManager::reserveBatchTurn()
         } else { None };
         if let Some(turn) = &batchTurn { turn.wait().await; }
@@ -1041,12 +1068,14 @@ impl AIToolHandler {
         &self, request: &ToolCall, policy: ToolExecutionPolicy,
         context: ToolInvocationContext, toolName: String,
     ) -> Result<Vec<ToolResult>, String> {
-        let waitMs = if matches!(request.name.as_str(), "package_proxy" | "proxy") {
-            match crate::PackageExecution::waitBudget(request.parameters.get("timeout_ms")) {
+        use crate::PackageExecution::{waitBudget, PACKAGE_CALL_WAIT_MS};
+
+        let waitMs = if matches!(request.name.as_str(), "package_proxy") {
+            match waitBudget(request.parameters.get("timeout_ms"), PACKAGE_CALL_WAIT_MS) {
                 Ok(value) => value,
                 Err(error) => return Ok(vec![Self::failedInvocation(&request.toLegacyTool(), error)]),
             }
-        } else { crate::PackageExecution::DEFAULT_WAIT_MS };
+        } else { PACKAGE_CALL_WAIT_MS };
         let scheduler = self.getContext().hostRuntimeTaskSchedulerHost
             .ok_or("Runtime task scheduler host is unavailable")?;
         let manager = self.packageExecutions();
@@ -1073,13 +1102,12 @@ impl AIToolHandler {
 
     /// Executes under the native caller context and dispatches lifecycle hooks only for AI requests.
     async fn executeInvocationInContext(&mut self, request: &ToolCall, policy: ToolExecutionPolicy, context: &ToolInvocationContext) -> Result<Vec<ToolResult>, String> {
-        let entryRequest = request;
-        let resolved = match request.resolveTarget(context) {
+        let resolved = match request.resolveTarget() {
             Ok(resolved) => resolved,
             Err(error) => {
                 let tool = request.toLegacyTool();
                 let result = Self::failedInvocation(&tool, format!("Invalid tool invocation: {error}"));
-                if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
+                if matches!(policy, ToolExecutionPolicy::Ai) {
                     let _lifecycle = ToolInvocationLifecycle {
                         context: context.clone(),
                         tool: tool.clone(),
@@ -1093,7 +1121,7 @@ impl AIToolHandler {
         let request = &resolved;
         let legacyTool = std::sync::OnceLock::new();
         let tool = || legacyTool.get_or_init(|| request.toLegacyTool());
-        let isAiInvocation = matches!(policy, ToolExecutionPolicy::Ai { .. });
+        let isAiInvocation = matches!(policy, ToolExecutionPolicy::Ai);
         let logExecution = if isAiInvocation {
             ChainLogger::info
         } else {
@@ -1117,11 +1145,6 @@ impl AIToolHandler {
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
         let execution = async {
-            if let ToolExecutionPolicy::Ai { exposure } = &policy {
-                if let Some(denied) = ToolExecutionManager::buildToolExposureDeniedResult(&entryRequest.toLegacyTool(), exposure.clone()) {
-                    return Ok(vec![denied]);
-                }
-            }
             // Reading admitted executions must not queue behind the package hooks being observed.
             if isAiInvocation && request.name != "package_wait" {
                 let interception = self.checkToolInterception(tool()).await?;
@@ -1130,7 +1153,12 @@ impl AIToolHandler {
                 }
             }
             if !self.getToolExecutorOrActivate(&request.name).await? {
-                return Ok(vec![Self::failedInvocation(tool(), format!("Tool not found: {}", request.name))]);
+                let package = request.name.split_once(':').map(|(package, _)| package);
+                let names = self.getPublicToolNames().into_iter().filter(|name|
+                    package.is_some_and(|package| name.split_once(':').is_some_and(|(candidate, _)| candidate == package))
+                ).collect::<Vec<_>>();
+                let options = if names.is_empty() { String::new() } else { format!(" Registered tools in this package: {}.", names.join(", ")) };
+                return Ok(vec![Self::failedInvocation(tool(), format!("Tool not found: {}.{options} Check the available tool definitions for the exact name and parameters.", request.name))]);
             }
             let executor = self.getToolExecutor(&request.name)
                 .ok_or_else(|| format!("Registered executor disappeared: {}", request.name))?;
@@ -1221,6 +1249,114 @@ impl AIToolHandlerState {
     }
 }
 
+/// Converts the structured OkHttp request snapshot into the same legacy parameter
+/// shape consumed by StandardHttpTools, without entering ordinary tool admission.
+fn jsHttpRequestTool(request: Value) -> Result<AITool, String> {
+    let object = request
+        .as_object()
+        .ok_or_else(|| "Streaming HTTP request must be a JSON object".to_string())?;
+    let parameters = object
+        .iter()
+        .filter(|(name, value)| name.as_str() != "stream" && !value.is_null())
+        .map(|(name, value)| ToolParameter {
+            name: name.clone(),
+            value: value
+                .as_str()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| value.to_string()),
+        })
+        .collect();
+    Ok(AITool {
+        name: "http_request".to_string(),
+        parameters,
+    })
+}
+
+fn jsHttpHeaders(headers: &[(String, String)]) -> Value {
+    let mut object = serde_json::Map::new();
+    for (name, value) in headers {
+        object.insert(name.clone(), Value::String(value.clone()));
+    }
+    Value::Object(object)
+}
+
+fn jsHttpContentType(headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+fn jsHttpResponseHeadEvent(head: &HttpResponseHead) -> Value {
+    serde_json::json!({
+        "type": "response_started",
+        "url": head.finalUrl,
+        "statusCode": head.statusCode,
+        "statusMessage": head.statusMessage,
+        "headers": jsHttpHeaders(&head.headers),
+        "contentType": jsHttpContentType(&head.headers),
+    })
+}
+
+fn jsHttpChunkEvent(head: &HttpResponseHead, chunk: String, chunk_index: i32, received_bytes: i64) -> Value {
+    serde_json::json!({
+        "type": "chunk",
+        "url": head.finalUrl,
+        "statusCode": head.statusCode,
+        "statusMessage": head.statusMessage,
+        "headers": jsHttpHeaders(&head.headers),
+        "contentType": jsHttpContentType(&head.headers),
+        "chunk": chunk,
+        "chunkIndex": chunk_index,
+        "receivedBytes": received_bytes,
+    })
+}
+
+/// Decodes only complete UTF-8 sequences, retaining a split code point for the next Host chunk.
+fn decodeJsHttpChunk(pending: &mut Vec<u8>, bytes: &[u8]) -> Result<Option<String>, String> {
+    pending.extend_from_slice(bytes);
+    let data = std::mem::take(pending);
+    match String::from_utf8(data) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) => {
+            let utf8_error = error.utf8_error();
+            let bytes = error.into_bytes();
+            let valid = utf8_error.valid_up_to();
+            if utf8_error.error_len().is_none() {
+                pending.extend_from_slice(&bytes[valid..]);
+                String::from_utf8(bytes[..valid].to_vec())
+                    .map(Some)
+                    .map_err(|error| format!("HTTP response UTF-8 decoding failed: {error}"))
+            } else {
+                Err(format!("HTTP response is not valid UTF-8: {utf8_error}"))
+            }
+        }
+    }
+}
+
+fn jsHttpResponseValue(head: &HttpResponseHead, body: Vec<u8>) -> Result<Value, String> {
+    let content = String::from_utf8(body.clone())
+        .map_err(|error| format!("HTTP response is not valid UTF-8: {error}"))?;
+    Ok(serde_json::json!({
+        "url": head.finalUrl,
+        "statusCode": head.statusCode,
+        "statusMessage": head.statusMessage,
+        "headers": jsHttpHeaders(&head.headers),
+        "contentType": jsHttpContentType(&head.headers),
+        "content": content,
+        "contentBase64": BASE64_STANDARD.encode(&body),
+        "size": body.len(),
+        "cookies": {},
+    }))
+}
+
+fn finishJsHttpStream(state: &mut JsHttpStreamState, result: Result<Value, String>) {
+    state.terminal = true;
+    if let Some(sender) = state.completion.take() {
+        let _ = sender.send(result);
+    }
+}
 
 impl JsExecutionHost for AIToolHandler {
     /// Delegates the v1 migrator request to this runtime's chat import service.
@@ -1390,6 +1526,11 @@ impl JsExecutionHost for AIToolHandler {
         if request.device.is_some() {
             return self.runtimeSupport().executeDeviceTool(request);
         }
+        if let Err(error) = self.admitTlsProfile(request.parameters.get("tls_profile")) {
+            return Box::pin(async move {
+                JsToolCallResult { success: false, error: Some(error), ..JsToolCallResult::default() }
+            });
+        }
         let host = self.clone();
         Box::pin(async move {
             let call = ToolCall {
@@ -1402,21 +1543,9 @@ impl JsExecutionHost for AIToolHandler {
                 Err(error) => Self::failedInvocation(&call.toLegacyTool(), error),
             };
             let data = match result.result {
-                ToolResultData::JsonResultData(data) => JsToolCallResultData::Value(data.value),
+                data @ ToolResultData::PresentedResultData(_) => JsToolCallResultData::Value(data.presentationValue()),
                 ToolResultData::BinaryResultData(data) => JsToolCallResultData::Binary(data.value),
-                ToolResultData::StringResultData(data) => {
-                    JsToolCallResultData::Value(serde_json::Value::String(data.value))
-                }
-                ToolResultData::BooleanResultData(data) => {
-                    JsToolCallResultData::Value(serde_json::Value::Bool(data.value))
-                }
-                ToolResultData::IntResultData(data) => JsToolCallResultData::Value(
-                    serde_json::Value::Number(serde_json::Number::from(data.value)),
-                ),
-                data => JsToolCallResultData::Value(
-                    serde_json::to_value(data)
-                        .expect("ToolResultData structured conversion must succeed"),
-                ),
+                data => JsToolCallResultData::Value(data.toBusinessValue()),
             };
             JsToolCallResult {
                 success: result.success,
@@ -1424,6 +1553,209 @@ impl JsExecutionHost for AIToolHandler {
                 error: result.error,
             }
         })
+    }
+
+    /// Streams provider HTTP through the Host response-stream contract, not the ordinary tool path.
+    fn execute_http_request_stream(
+        &self,
+        stream_id: String,
+        request: Value,
+        on_intermediate_result: Arc<dyn Fn(Value) + Send + Sync>,
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Value, String>> {
+        let prepared = (|| {
+            let context = self.getContext();
+            let http_host = context
+                .httpHost
+                .clone()
+                .ok_or_else(|| "HTTP host is unavailable".to_string())?;
+            let file_system = context.vfs()?;
+            let storage = context
+                .runtimeStorageHost
+                .clone()
+                .ok_or_else(|| "Runtime storage host is unavailable".to_string())?;
+            let tool = jsHttpRequestTool(request)?;
+            let tls_profile = tool.parameters.iter().find(|parameter| parameter.name == "tls_profile").map(|parameter| serde_json::Value::String(parameter.value.clone()));
+            self.admitTlsProfile(tls_profile.as_ref())?;
+            let tools = super::defaultTool::standard::StandardHttpTools::StandardHttpTools::new(
+                http_host.clone(), file_system, storage,
+            );
+            let request = tools.prepareHttpRequest(&tool)?;
+            Ok::<_, String>((http_host, request))
+        })();
+        let (http_host, request) = match prepared {
+            Ok(value) => value,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let state = Arc::new(Mutex::new(JsHttpStreamState {
+            httpHost: http_host.clone(),
+            responseHead: None,
+            body: Vec::new(),
+            pendingUtf8: Vec::new(),
+            chunkIndex: 0,
+            receivedBytes: 0,
+            terminal: false,
+            completion: Some(sender),
+            onIntermediateResult: on_intermediate_result,
+        }));
+        {
+            let mut streams = match self.httpResponseStreams.lock() {
+                Ok(streams) => streams,
+                Err(_) => {
+                    return Box::pin(async {
+                        Err("JS HTTP stream registry mutex poisoned".to_string())
+                    });
+                }
+            };
+            if streams.contains_key(&stream_id) {
+                return Box::pin(async { Err("HTTP response stream id is already active".to_string()) });
+            }
+            streams.insert(stream_id.clone(), state.clone());
+        }
+        let head_state = state.clone();
+        let chunk_state = state.clone();
+        let close_state = state.clone();
+        let head_streams = self.httpResponseStreams.clone();
+        let chunk_streams = self.httpResponseStreams.clone();
+        let close_streams = self.httpResponseStreams.clone();
+        let head_stream_id = stream_id.clone();
+        let chunk_stream_id = stream_id.clone();
+        let close_stream_id = stream_id.clone();
+        let head_host = http_host.clone();
+        let chunk_host = http_host.clone();
+        let stream_for_open = stream_id.clone();
+        let response_callback: HttpStreamResponseCallback = Arc::new(move |head| {
+            let mut state = head_state.lock().expect("JS HTTP stream mutex poisoned");
+            if state.terminal {
+                return;
+            }
+            if state.responseHead.is_some() {
+                finishJsHttpStream(&mut state, Err("HTTP Host sent duplicate response headers".into()));
+                drop(state);
+                head_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&head_stream_id);
+                let _ = head_host.closeHttpByteStream(&head_stream_id);
+                return;
+            }
+            state.responseHead = Some(head.clone());
+            (state.onIntermediateResult)(jsHttpResponseHeadEvent(&head));
+        });
+        let chunk_callback: HttpStreamChunkCallback = Arc::new(move |bytes| {
+            let mut state = chunk_state.lock().expect("JS HTTP stream mutex poisoned");
+            if state.terminal {
+                return;
+            }
+            if state.responseHead.is_none() {
+                finishJsHttpStream(&mut state, Err("HTTP Host sent bytes before response headers".into()));
+                drop(state);
+                chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                return;
+            }
+            if state.body.len().saturating_add(bytes.len()) > MAX_JS_HTTP_RESPONSE_BYTES {
+                finishJsHttpStream(
+                    &mut state,
+                    Err("HTTP response exceeds the provider stream size limit".into()),
+                );
+                drop(state);
+                chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                return;
+            }
+            state.body.extend_from_slice(&bytes);
+            state.receivedBytes = state
+                .receivedBytes
+                .saturating_add(i64::try_from(bytes.len()).unwrap_or(i64::MAX));
+            match decodeJsHttpChunk(&mut state.pendingUtf8, &bytes) {
+                Ok(Some(chunk)) if !chunk.is_empty() => {
+                    if state.chunkIndex >= MAX_JS_HTTP_STREAM_CHUNKS {
+                        finishJsHttpStream(
+                            &mut state,
+                            Err("HTTP response exceeds the provider stream event limit".into()),
+                        );
+                        drop(state);
+                        chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                        let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                        return;
+                    }
+                    let head = state.responseHead.as_ref().expect("response head is present");
+                    let event = jsHttpChunkEvent(head, chunk, state.chunkIndex, state.receivedBytes);
+                    state.chunkIndex = state.chunkIndex.saturating_add(1);
+                    (state.onIntermediateResult)(event);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    finishJsHttpStream(&mut state, Err(error));
+                    drop(state);
+                    chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                    let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                }
+            }
+        });
+        let closed_callback: HttpStreamClosedCallback = Arc::new(move |result| {
+            let mut state = close_state.lock().expect("JS HTTP stream mutex poisoned");
+            if !state.terminal {
+                match result {
+                    Err(error) => finishJsHttpStream(&mut state, Err(error)),
+                    Ok(()) if state.responseHead.is_none() => {
+                        finishJsHttpStream(&mut state, Err("HTTP Host closed without response headers".into()));
+                    }
+                    Ok(()) if !state.pendingUtf8.is_empty() => {
+                        finishJsHttpStream(&mut state, Err("HTTP response ended in an incomplete UTF-8 sequence".into()));
+                    }
+                    Ok(()) => {
+                        let head = state.responseHead.clone().expect("response head is present");
+                        let body = std::mem::take(&mut state.body);
+                        finishJsHttpStream(&mut state, jsHttpResponseValue(&head, body));
+                    }
+                }
+            }
+            drop(state);
+            close_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&close_stream_id);
+        });
+        let opened = http_host.openHttpResponseStream(
+            stream_for_open,
+            request,
+            response_callback,
+            chunk_callback,
+            closed_callback,
+        );
+        if let Err(error) = opened {
+            let mut state = state.lock().expect("JS HTTP stream mutex poisoned");
+            finishJsHttpStream(&mut state, Err(error.to_string()));
+            drop(state);
+            self.httpResponseStreams
+                .lock()
+                .expect("JS HTTP stream registry mutex poisoned")
+                .remove(&stream_id);
+        }
+        Box::pin(async move {
+            receiver
+                .await
+                .map_err(|_| "HTTP stream completion channel disconnected".to_string())?
+        })
+    }
+
+    /// Closes only the provider-owned HTTP stream identified by the JS call.
+    fn close_http_request_stream(&self, stream_id: &str) -> Result<(), String> {
+        let state = self
+            .httpResponseStreams
+            .lock()
+            .map_err(|_| "JS HTTP stream registry mutex poisoned".to_string())?
+            .remove(stream_id);
+        let Some(state) = state else {
+            return Ok(());
+        };
+        let http_host = {
+            let mut state = state
+                .lock()
+                .map_err(|_| "JS HTTP stream mutex poisoned".to_string())?;
+            let http_host = state.httpHost.clone();
+            finishJsHttpStream(&mut state, Err("HTTP response stream was cancelled".to_string()));
+            http_host
+        };
+        http_host
+            .closeHttpByteStream(stream_id)
+            .map_err(|error| error.to_string())
     }
 
     /// Returns the current host language.
@@ -1437,7 +1769,7 @@ impl JsExecutionHost for AIToolHandler {
         owner: &JsEnvironmentOwner,
         declared_names: &[String],
     ) -> Result<(), String> {
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         match owner {
             JsEnvironmentOwner::Package(id) => {
                 store.initializePackageEnvironment(id, declared_names)
@@ -1454,7 +1786,7 @@ impl JsExecutionHost for AIToolHandler {
         owner: &JsEnvironmentOwner,
         key: &str,
     ) -> Result<Option<String>, String> {
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         let variables = match owner {
             JsEnvironmentOwner::Package(id) => {
                 return self
@@ -1480,7 +1812,7 @@ impl JsExecutionHost for AIToolHandler {
             key.to_string(),
             (!value.is_empty()).then(|| value.to_string()),
         )]);
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         match owner {
             JsEnvironmentOwner::Package(id) => self
                 .runtimeDependencies()
@@ -1508,7 +1840,7 @@ impl JsExecutionHost for AIToolHandler {
     /// Resolves the executing package owner while keeping arbitrary configuration aliases supported.
     fn scoped_plugin_config_dir(&self, owner_id: &str, plugin_id: &str) -> Result<String, String> {
         // Host callbacks must not acquire the package manager lock held by script callers.
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         let owner = store.packageOwner(owner_id)?;
         self.createPackageConfigDirectory(&owner.id, plugin_id, &owner.scope)
     }
@@ -1525,7 +1857,7 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Resolves the current package container for its persistent device-local data directory.
     fn plugin_local_data_dir(&self, owner_id: &str) -> Result<String, String> {
-        let owner = operit_store::ExtensionStore::ExtensionStore::default().packageOwner(owner_id)?;
+        let owner = self.extensionStore().packageOwner(owner_id)?;
         self.createPackageDataDirectory(&owner.id, "device")
     }
 
@@ -1536,7 +1868,7 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Resolves the current package's shared data without changing its installation scope.
     fn plugin_space_data_dir(&self, owner_id: &str) -> Result<String, String> {
-        let owner = operit_store::ExtensionStore::ExtensionStore::default().packageOwner(owner_id)?;
+        let owner = self.extensionStore().packageOwner(owner_id)?;
         self.createPackageDataDirectory(&owner.id, "space")
     }
 
@@ -1588,12 +1920,11 @@ impl JsExecutionHost for AIToolHandler {
         &self,
         payload: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        self.getContext()
-            .composeDslWebViewHost
-            .as_ref()
-            .ok_or_else(|| "ComposeDslWebViewHost is not registered".to_string())?
-            .handleControllerCommand(payload)
-            .map_err(|error| error.to_string())
+        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
+            return host.handleControllerCommand(payload).map_err(|error| error.to_string());
+        }
+        // Gateway-owned Core: forward the command to the attached UI owner.
+        self.runtimeSupport().composeWebViewControllerCommand(payload.clone())
     }
 
     /// Validates and forwards one structured file-picker request to the registered host owner.
@@ -1603,12 +1934,10 @@ impl JsExecutionHost for AIToolHandler {
     ) -> Result<serde_json::Value, String> {
         let request = operit_host_api::ComposeDslFilePickerRequest::fromValue(payload.clone())
             .map_err(|error| error.to_string())?;
-        self.getContext()
-            .composeDslWebViewHost
-            .as_ref()
-            .ok_or_else(|| "ComposeDslWebViewHost is not registered".to_string())?
-            .openFilePicker(request)
-            .map_err(|error| error.to_string())
+        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
+            return host.openFilePicker(request).map_err(|error| error.to_string());
+        }
+        self.runtimeSupport().composeFilePickerCommand(request)
     }
 
     /// Authenticates surface ownership and resolves only this package's enabled UI routes.
@@ -1661,12 +1990,10 @@ impl JsExecutionHost for AIToolHandler {
     fn save_compose_file(&self, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
         let request = operit_host_api::ComposeDslFileSaveRequest::fromValue(payload.clone())
             .map_err(|error| error.to_string())?;
-        self.getContext()
-            .composeDslWebViewHost
-            .as_ref()
-            .ok_or_else(|| "ComposeDslWebViewHost is not registered".to_string())?
-            .saveFile(request)
-            .map_err(|error| error.to_string())
+        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
+            return host.saveFile(request).map_err(|error| error.to_string());
+        }
+        self.runtimeSupport().composeFileSaveCommand(request)
     }
 
     /// Returns whether one package is imported.
@@ -1770,7 +2097,7 @@ impl JsExecutionHost for AIToolHandler {
     /// Resolves the package installation and delegates the Binding decision to the Rust route runtime.
     fn should_route_toolpkg(&self, binding: String, streaming: bool) -> Result<bool, String> {
         let owner = self.authenticatedExtensionOwner.as_ref().ok_or("Plugin routes require an authenticated engine")?;
-        let record = operit_store::ExtensionStore::ExtensionStore::default().record("package", owner)?;
+        let record = self.extensionStore().record("package", owner)?;
         if record.scope == "device" { return Ok(false); }
         let args = operit_link::toCoreValue(serde_json::json!({ "bindingKey": binding })).map_err(|error| error.to_string())?;
         let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
@@ -1785,9 +2112,10 @@ impl JsExecutionHost for AIToolHandler {
     fn call_core_route(&self, target: String, method: String, args: Value)
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let owner = self.authenticatedExtensionOwner.clone();
+        let storageHost = self.extensionStoreHost();
         Box::pin(async move {
             if target != "callToolPkgRoute" { return Err("Invalid plugin Call entry point".into()); }
-            let args = toolPkgRouteArguments(owner, method, args)?;
+            let args = toolPkgRouteArguments(storageHost, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let request = CoreCallRequest::new(operit_link::nextCoreRouteRequestId(&target), operit_link::CORE_INTERNAL_TARGET, target, args);
             let value = runtime.call(request).await.result.map_err(|error| error.message)?;
@@ -1800,9 +2128,10 @@ impl JsExecutionHost for AIToolHandler {
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let owner = self.authenticatedExtensionOwner.clone();
         let watches = self.coreRouteWatches.clone();
+        let storageHost = self.extensionStoreHost();
         Box::pin(async move {
             if target != "watchToolPkgRoute" { return Err("Invalid plugin Watch entry point".into()); }
-            let args = toolPkgRouteArguments(owner, method, args)?;
+            let args = toolPkgRouteArguments(storageHost, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let value = runtime.call(CoreCallRequest::new(operit_link::nextCoreRouteRequestId(&target), operit_link::CORE_INTERNAL_TARGET, target.clone(), args.clone())).await.result.map_err(|error| error.message)?;
             let descriptor = operit_link::fromCoreValue::<operit_link::CoreStream<Value>>(value).map_err(|error| error.to_string())?.descriptor;
@@ -1824,8 +2153,9 @@ impl JsExecutionHost for AIToolHandler {
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let owner = self.authenticatedExtensionOwner.clone();
         let pushes = self.coreRoutePushes.clone();
+        let storageHost = self.extensionStoreHost();
         Box::pin(async move {
-            let args = toolPkgRouteArguments(owner, method, args)?;
+            let args = toolPkgRouteArguments(storageHost, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let request = operit_link::CorePushRequest::new(operit_link::nextCoreRouteRequestId("plugin-push"), operit_link::CORE_INTERNAL_TARGET, "pushToolPkgRoute").withArgs(args);
             let session = runtime.openPush(request).await.map_err(|error| error.message)?;
@@ -1987,8 +2317,9 @@ impl ToolExecutor for FnToolExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use operit_host_api::BundledAssetSource::BundledAssetSource;
     use crate::runtime_support::*;
-    use crate::ToolExecutionManager::{PreparedToolInvocation, ToolExposureMode, ToolRuntimeContext};
+    use crate::ToolExecutionManager::{PreparedToolInvocation, ToolRuntimeContext};
     use operit_model::ToolPrompt::SystemToolPromptCategory;
     use std::future::Future;
     use std::pin::Pin;
@@ -2056,22 +2387,6 @@ mod tests {
         /// Rejects unexpected application service access in execution pipeline tests.
     fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String> { panic!("Unexpected runtime service: setCurrentTtsConfigId") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn filterToolCatalog<'a>(
-        &'a self,
-        entries: Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-        context: crate::ToolExecutionManager::ToolRuntimeContext,
-    ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-                        String,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > { panic!("Unexpected runtime service: filterToolCatalog") }
-        /// Rejects unexpected application service access in execution pipeline tests.
     fn readToolSourceCatalog<'a>(
         &'a self,
     ) -> Pin<
@@ -2097,16 +2412,6 @@ mod tests {
         useEnglish: bool,
         hostEnvironment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory> { panic!("Unexpected runtime service: buildBuiltinAndInternalCategories") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn buildBuiltinToolNameSet(
-        &self,
-        useEnglish: bool,
-        hostEnvironment: &HostEnvironmentDescriptor,
-    ) -> BTreeSet<String> { panic!("Unexpected runtime service: buildBuiltinToolNameSet") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn aiVisibleSkillPackages(&self) -> Vec<RuntimeSkillCatalogEntry> { panic!("Unexpected runtime service: aiVisibleSkillPackages") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn cachedMcpTools(&self, serverName: &str) -> Vec<CachedMcpToolInfo> { panic!("Unexpected runtime service: cachedMcpTools") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn builtinPluginAssets(&self) -> &'static [RuntimePluginAsset] {
         self.package_assets.expect("Unexpected runtime service: builtinPluginAssets")
@@ -2197,14 +2502,6 @@ mod tests {
         &'a self,
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: callChatModel") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn processFileBindingOperations(
-        &self,
-        originalContent: &str,
-        operations: &[RuntimeStructuredEditOperation],
-    ) -> (String, String) { panic!("Unexpected runtime service: processFileBindingOperations") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn generateUnifiedDiff(&self, oldContent: &str, newContent: &str) -> String { panic!("Unexpected runtime service: generateUnifiedDiff") }
     }
 
     /// Bounds verification through the configured platform timer instead of a Tokio-specific deadline.
@@ -2270,7 +2567,7 @@ mod tests {
             let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
                 root.join("runtime"), root.join("workspaces"),
             ));
-            let permissions = ToolPermissionSystem::newWithStorage(storage.clone());
+            let permissions = ToolPermissionSystem::withStorage(storage.clone());
             permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).unwrap();
             let handler = AIToolHandler {
                 inner: Arc::new(Mutex::new(AIToolHandlerState {
@@ -2289,7 +2586,7 @@ mod tests {
                 })),
                     authenticatedExtensionOwner: Some("engine-owner".into()),
                 invocationSnapshot: Default::default(),
-                webSocketSession: Default::default(), storageSession: Default::default(), chatObservations: Default::default(), coreRouteWatches: Default::default(), coreRoutePushes: Default::default(), deviceTransportScope: Default::default(),
+                webSocketSession: Default::default(), storageSession: Default::default(), chatObservations: Default::default(), coreRouteWatches: Default::default(), coreRoutePushes: Default::default(), httpResponseStreams: Default::default(), deviceTransportScope: Default::default(),
             };
             Self { handler, root: root.clone(), _cleanup: PipelineCleanup(root) }
         }
@@ -2376,7 +2673,7 @@ mod tests {
         }
         let assets = Box::leak(vec![RuntimePluginAsset {
             name: "scan_probe.toolpkg", sha256: "scan-probe-v1",
-            bytes: Box::leak(zip.finish().unwrap().into_inner().into_boxed_slice()),
+            source: BundledAssetSource::Embedded(Box::leak(zip.finish().unwrap().into_inner().into_boxed_slice())),
         }].into_boxed_slice());
         PipelineFixture::configure_package_scheduler();
         let provider = Arc::new(CountingPackageProvider {
@@ -2491,7 +2788,7 @@ mod tests {
         }
         let assets = Box::leak(vec![RuntimePluginAsset {
             name: "update_probe.toolpkg", sha256: "",
-            bytes: Box::leak(archive("2.0.0", "bundled copy").into_boxed_slice()),
+            source: BundledAssetSource::Embedded(Box::leak(archive("2.0.0", "bundled copy").into_boxed_slice())),
         }].into_boxed_slice());
         let fixture = PipelineFixture::with_package_assets(Some(assets));
         fixture.handler.inner.lock().unwrap().context.systemOperationHost = Some(Arc::new(LanguageHost));
@@ -2728,7 +3025,7 @@ mod tests {
             callerName: None,
             callerChatId: Some("transfer-chat".into()), callerParticipantId: None,
             workspacePath: None, workspaceFolders: Vec::new(),
-            toolExposureMode: ToolExposureMode::FULL, extensionOwner: "main".into(),
+             extensionOwner: "main".into(),
             executionData: Default::default(),
         };
         assert_eq!(ToolExecutionManager::scopeToolRuntimeContext(context.clone(), async {
@@ -2749,7 +3046,7 @@ mod tests {
         let fixture = PipelineFixture::new();
         for (markup, expected) in [
             (r#"<tool name="read_file" display="forged"><param name="path">/remote/a</param></tool>"#, BuiltinToolName::ReadFile.display()),
-            (r#"<tool name="proxy"><param name="tool_name">read_file</param><param name="params">{}</param></tool>"#, BuiltinToolName::ReadFile.display()),
+
             (r#"<tool name="custom_read_file" display="forged"></tool>"#, None),
         ] {
             let mut events = MarkdownRenderEventStream::fromContent(markup.to_string());
@@ -2762,14 +3059,94 @@ mod tests {
         }
     }
 
+    /// MCP discovery must produce executors without ordinary package preferences and honor disablement.
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_tools_register_without_ordinary_package_enablement() {
+        use crate::tools::mcp_runtime::{MCPLocalServer::MCPLocalServer, plugins::MCPBridge::MCPBridge};
+        let mut fixture = PipelineFixture::new();
+        let context = fixture.handler.getContext();
+        operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
+        operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
+        let manager = fixture.handler.getOrCreatePackageManager();
+        let id = format!("mcp-registration-{}", uuid::Uuid::new_v4());
+        let local = MCPLocalServer::getInstance(&context);
+        local.addOrUpdateMCPServer(id.clone(), "unused".into(), vec![], BTreeMap::new(), false, vec![]).unwrap();
+        let mcp = MCPManager::getInstance(context.clone());
+        mcp.registerServerFromEndpoint(id.clone(), "mcp://registration-test".into(), String::new());
+        let bridge = MCPBridge::getInstance(&context);
+        bridge.cacheTools(id.clone(), vec![serde_json::json!({"name":"list_apks","description":"List APKs"})]);
+        let package = {
+            let mut guard = manager.lock().unwrap();
+            guard.setAvailablePackage("disabled_script".into(), operit_plugin_sdk::package::ToolPackage::default());
+            assert!(guard.getEffectivePackageTools("disabled_script").is_none());
+            assert!(!guard.isPackageEnabled(&id));
+            assert!(guard.usePackage(&id).contains("list_apks"));
+            guard.getEffectivePackageTools(&id).expect("enabled MCP must expose executable tools")
+        };
+        fixture.handler.registerPackageTools(manager.clone(), package);
+        assert!(fixture.handler.hasToolExecutor(&format!("{id}:list_apks")));
+        local.setServerEnabled(&id, false).unwrap();
+        assert!(manager.lock().unwrap().getEffectivePackageTools(&id).is_none());
+        assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
+        mcp.unregisterServer(&id);
+        bridge.unregisterMcpService(&id);
+    }
+
+    /// Validates all config writers and preserves MCP identity and history after startup fails.
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_failed_start_remains_configured_and_invalid_edits_are_atomic() {
+        use crate::tools::mcp_runtime::{MCPLocalServer::{MCPLocalServer, CachedToolInfo}, plugins::MCPBridge::MCPBridge};
+        let mut fixture = PipelineFixture::new();
+        let context = fixture.handler.getContext();
+        operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
+        operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
+        let local = MCPLocalServer::getInstance(&context);
+        let id = format!("mcp-config-{}", uuid::Uuid::new_v4());
+        let config = serde_json::json!({"mcpServers": { (id.clone()): {"url":"https://test.invalid/mcp", "type":"streamable_http"}}});
+        local.mergeConfigFromJsonWithScope(&config.to_string(), "device").unwrap();
+        let saved = local.getMCPServer(&id).unwrap();
+        assert_eq!(saved.r#type.as_deref(), Some("streamable-http"));
+        let invalid = serde_json::json!({"url":"https://test.invalid/mcp", "type":"invalid-transport"});
+        assert!(local.savePluginConfig(&id, &invalid.to_string()).unwrap_err().contains("Unsupported MCP connection type"));
+        assert_eq!(local.getMCPServer(&id).unwrap(), saved);
+        let invalidImport = serde_json::json!({"mcpServers": {"invalid-new-mcp":invalid}}).to_string();
+        assert!(local.mergeConfigFromJson(&invalidImport).is_err());
+        assert!(local.mergeConfigFromJsonWithScope(&invalidImport, "device").is_err());
+        assert!(local.getMCPServer("invalid-new-mcp").is_none());
+
+        local.recordStartSuccess(id.clone(), vec![CachedToolInfo { name:"old-tool".into(), ..Default::default() }]).unwrap();
+        let history = local.getServerStatus(&id).unwrap();
+        let manager = fixture.handler.getOrCreatePackageManager();
+        let bridge = MCPBridge::getInstance(&context);
+        for _ in 0..2 {
+            let error = fixture.handler.getToolExecutorOrActivate(&format!("{id}:old-tool")).await.unwrap_err();
+            assert_eq!(error, "HTTP host is not configured");
+            let runtime = bridge.getServiceInfo(&id).unwrap();
+            assert!(!runtime.active && !runtime.ready);
+            assert_eq!(runtime.lastError.as_deref(), Some(error.as_str()));
+            let failed = local.getServerStatus(&id).unwrap();
+            assert_eq!(failed.lastStartTime, history.lastStartTime);
+            assert_eq!(failed.cachedTools, history.cachedTools);
+            assert!(failed.errorMessage.is_some());
+            bridge.unregisterMcpService(&id);
+            MCPManager::getInstance(context.clone()).unregisterServer(&id);
+        }
+        local.recordStartSuccess(id.clone(), vec![]).unwrap();
+        let recovered = local.getServerStatus(&id).unwrap();
+        assert!(recovered.errorMessage.is_none());
+        assert_eq!(recovered.cachedTools, Some(vec![]));
+        local.setServerEnabled(&id, false).unwrap();
+        assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
+    }
+
     /// Discovery stays read-only, but executing any package tool requires approval in restricted AI modes.
     #[tokio::test(flavor = "current_thread")]
     async fn package_activation_is_read_only_but_package_execution_requires_write_approval() {
         static ASSETS: &[RuntimePluginAsset] = &[RuntimePluginAsset {
-            name: "clock_probe.js", sha256: "", bytes: br#"/* METADATA
+            name: "clock_probe.js", sha256: "", source: BundledAssetSource::Embedded(br#"/* METADATA
             {"name":"clock_probe","description":"Clock query tools","enabledByDefault":true,
              "tools":[{"name":"get_current_date","description":"Get the current date and time","parameters":[],"display":{"label":{"en":"Clock","fr":"Horloge"},"icon":"time"}}]}
-            */"#,
+            */"#),
         }];
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
@@ -2798,7 +3175,7 @@ mod tests {
                 &ToolCall { name: "use_package".into(), parameters: BTreeMap::from_iter([
                     ("package_name".into(), serde_json::json!("clock_probe")),
                 ]) },
-                ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL },
+                ToolExecutionPolicy::Ai,
             ).await.unwrap();
             assert!(result[0].success, "{:?}", result[0].error);
             assert_eq!(approvals.load(Ordering::SeqCst), 0);
@@ -2831,12 +3208,12 @@ mod tests {
             for (index, request) in requests.iter().enumerate() {
                 let turn = ToolRuntimeContext {
                     callerName: None, callerChatId: Some("approval-chat".into()), callerParticipantId: None,
-                    workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::FULL,
+                    workspacePath: None, workspaceFolders: Vec::new(),
                     extensionOwner: "config-owner".into(), executionData: Default::default(),
                 };
                 let result = ToolExecutionManager::scopeToolRuntimeContext(turn, fixture.handler.executeToolInvocation(
                     request,
-                    ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL },
+                    ToolExecutionPolicy::Ai,
                 )).await.unwrap();
                 assert!(!result[0].success, "{}", request.name);
                 assert_eq!(result[0].error.as_deref(), Some("User denied the tool execution."));
@@ -2870,7 +3247,7 @@ mod tests {
         }
         let assets = Box::leak(vec![RuntimePluginAsset {
             name: "configuration_probe.toolpkg", sha256: "",
-            bytes: Box::leak(zip.finish().unwrap().into_inner().into_boxed_slice()),
+            source: BundledAssetSource::Embedded(Box::leak(zip.finish().unwrap().into_inner().into_boxed_slice())),
         }].into_boxed_slice());
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
@@ -2951,14 +3328,14 @@ mod tests {
             Box::leak(zip.finish().unwrap().into_inner().into_boxed_slice())
         }
         let assets = Box::leak(vec![
-            RuntimePluginAsset { name: "healthy.toolpkg", sha256: "", bytes: archive(serde_json::json!({
+            RuntimePluginAsset { name: "healthy.toolpkg", sha256: "", source: BundledAssetSource::Embedded(archive(serde_json::json!({
                 "toolpkg_id":"healthy_plugin", "resources":[{"key":"text","path":"data.txt","mime":"text/plain"}]
-            })) },
-            RuntimePluginAsset { name: "broken_theme.toolpkg", sha256: "", bytes: archive(serde_json::json!({
+            }))) },
+            RuntimePluginAsset { name: "broken_theme.toolpkg", sha256: "", source: BundledAssetSource::Embedded(archive(serde_json::json!({
                 "toolpkg_id":"broken_theme", "themes":[{"id":"default","path":"theme.json","preview":"preview.png","files":[
                     {"path":"theme.json","mediaType":"application/json"}, {"path":"preview.png","mediaType":"image/png"}
                 ]}]
-            })) },
+            }))) },
         ].into_boxed_slice());
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
@@ -3064,6 +3441,94 @@ mod tests {
             parameters: serde_json::from_value(parameters).unwrap(), device: None }
     }
 
+    /// Removes native serialization tags at the public SDK boundary while preserving package contracts.
+    #[tokio::test]
+    async fn sdk_results_omit_native_type_tags_and_forward_presentations() {
+        use operit_plugin_sdk::js_sdk::results::{FileOperationData, JsonResultData};
+        operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+            operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+        ));
+        let mut fixture = PipelineFixture::new();
+        let native = ToolResultData::FileOperationData(FileOperationData {
+            operation: "write".into(), path: "/a".into(), successful: true, details: "written".into(),
+        });
+        let business = json!({"__type":"PackageOwnedType", "value":42});
+        let presentation = json!({"$operitToolResult":{"display":{"diff":"+source"},"model":"changed"}});
+        for (data, expected) in [
+            (native.clone(), native.toBusinessValue()),
+            (ToolResultData::JsonResultData(JsonResultData { value: business.clone() }), business),
+            (ToolResultData::fromPackageValue(presentation.clone()).unwrap(), presentation),
+        ] {
+            fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
+                validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
+                invoke: Arc::new(move |_, _| {
+                    let data = data.clone();
+                    Box::pin(async move { ToolResult {
+                        toolName: "pipeline_probe".into(), success: true, result: data, error: None,
+                    } })
+                }), effect: ToolEffect::READ,
+            }));
+            let reply = fixture.handler.execute_tool_call(probeRequest(json!({}))).await;
+            assert!(reply.success, "{:?}", reply.error);
+            let JsToolCallResultData::Value(value) = reply.data else { panic!("Expected JSON") };
+            assert_eq!(value, expected);
+        }
+        assert!(native.toBusinessValue().get("__type").is_none());
+        assert!(serde_json::to_value(native).unwrap().get("__type").is_some());
+    }
+
+    /// Exercises typed screen conversion and Host callback delivery through the actual tool pipeline.
+    #[tokio::test]
+    async fn resident_screen_calls_resume_after_typed_tool_pipeline_completion() {
+        use operit_plugin_sdk::js_sdk::results::{
+            TerminalImplementation, TerminalSessionScreenResultData, TerminalType,
+        };
+        operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+            operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+        ));
+        let mut fixture = PipelineFixture::new();
+        fixture.handler.registerBuiltinTool(BuiltinToolName::GetTerminalSessionScreen, Box::new(FnToolExecutor {
+            validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
+            effect: ToolEffect::READ,
+            invoke: Arc::new(|tool| {
+                let session = tool.parameters.iter().find(|parameter| parameter.name == "session_id").unwrap();
+                ToolResult { toolName: tool.name.clone(), success: true, error: None,
+                    result: ToolResultData::TerminalSessionScreenResultData(TerminalSessionScreenResultData {
+                        sessionId: session.value.clone(), platform: "android".into(),
+                        terminal: TerminalImplementation::AndroidSystem, terminalType: TerminalType::Shell,
+                        rows: 1, cols: 16384, content: "x".repeat(16384), commandRunning: false,
+                    }),
+                }
+            }),
+        }), ToolRegistrationVisibility::PUBLIC);
+        let engine = operit_js_bridge::javascript::JsEngine::JsEngine::new(Arc::new(fixture.handler.clone())).unwrap();
+        let script = r#"
+            exports.sweep = async function(params) {
+                for (let index = 0; index < 128; index++) {
+                    const screen = await Tools.System.terminal.screen(params.session);
+                    if (screen.sessionId !== params.session || screen.content.length !== 16384)
+                        throw new Error('Screen result crossed owners or lost data');
+                }
+                return params.session;
+            };
+        "#;
+        let calls = (0..8).map(|index| {
+            let engine = engine.clone();
+            async move {
+                let session = format!("screen-{index}");
+                let params = BTreeMap::from([
+                    ("session".into(), json!(session)), ("__operit_package_lang".into(), json!("en")),
+                ]);
+                let output = engine.execute_script_function(script, "sweep", &params,
+                    &BTreeMap::new(), None, true, None).await.unwrap().unwrap();
+                assert_eq!(serde_json::from_str::<String>(&output).unwrap(), session);
+            }
+        });
+        hostTimeout(15_000, futures_util::future::join_all(calls)).await
+            .expect("Completed typed screen tools must resume all resident calls");
+        engine.destroy();
+    }
+
     /// Proves AI admission remains active while the same executor is direct and hook-free for JS.
     #[tokio::test]
     async fn ai_and_js_share_executors_but_not_lifecycle_or_permissions() {
@@ -3082,7 +3547,7 @@ mod tests {
             "integer":{"kind":"integer","value":"9223372036854775807"},"blob":{"kind":"blob","value":[0,255]}});
         let request = probeRequest(payload.clone());
         let denied = fixture.handler.executeToolInvocation(&ToolCall { name: request.qualified_tool_name(), parameters: request.parameters.clone() },
-            ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL }).await.unwrap();
+            ToolExecutionPolicy::Ai).await.unwrap();
         assert!(!denied[0].success);
         assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
         assert_eq!(approvals.load(Ordering::SeqCst), 1);
@@ -3099,7 +3564,7 @@ mod tests {
         let request = probeRequest(payload);
         let allowed = fixture.handler.executeToolInvocation(
             &ToolCall { name: request.qualified_tool_name(), parameters: request.parameters },
-            ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL },
+            ToolExecutionPolicy::Ai,
         ).await.unwrap();
         assert!(allowed[0].success);
         assert_eq!(hooks.take(), ["requested", "intercept", "started", "result", "finished"]);
@@ -3115,7 +3580,7 @@ mod tests {
         let turn = ToolRuntimeContext {
             callerName: None,
             callerChatId: Some("summary-chat".into()), callerParticipantId: Some("opaque-participant".into()),
-            workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::CLI,
+            workspacePath: None, workspaceFolders: Vec::new(),
             extensionOwner: "independent.configuration.provider".into(),
             executionData: serde_json::from_value(json!({"private":"provider-only"})).unwrap(),
         };
@@ -3144,7 +3609,7 @@ mod tests {
         let turn = ToolRuntimeContext {
             callerName: None,
             callerChatId: Some("direct-in-ai-turn".into()), callerParticipantId: None,
-            workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::CLI,
+            workspacePath: None, workspaceFolders: Vec::new(),
             extensionOwner: "configuration-owner".into(), executionData: Default::default(),
         };
         let host = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), async {
@@ -3273,7 +3738,7 @@ mod tests {
             async move {
                 let turn = ToolRuntimeContext { callerName: None, callerChatId: Some(format!("chat-{index}")),
                     callerParticipantId: None, workspacePath: None, workspaceFolders: Vec::new(),
-                    toolExposureMode: ToolExposureMode::FULL, extensionOwner: format!("owner-{index}"),
+                     extensionOwner: format!("owner-{index}"),
                     executionData: Default::default() };
                 let mut request = probeRequest(json!({"index": index}));
                 if index % 3 == 0 { request.tool_name = "pipeline_other".into(); }
@@ -3410,7 +3875,7 @@ mod tests {
         }).collect::<Vec<_>>();
         let mut batch = Box::pin(ToolExecutionManager::executeInvocations(
             &invocations, &mut fixture.handler, None, Some("chat".into()), None,
-            None, Vec::new(), ToolExposureMode::FULL, "configuration-owner".into(), Default::default(),
+            None, Vec::new(), "configuration-owner".into(), Default::default(),
         ));
         for index in 0..3 {
             assert!(futures_util::poll!(&mut batch).is_pending());
@@ -3473,16 +3938,14 @@ mod tests {
         };
         let first = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[invocation("a0", "0"), invocation("a1", "0"), observe], &fixture.handler,
-            None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-            "configuration-owner".into(), Default::default(),
+            None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
         )).await.expect("Foreground receipts and observations must not wait for queued work").unwrap();
         let queued: Value = serde_json::from_str(&first.results[1].result.toString()).unwrap();
         assert_eq!(queued["status"], "running");
         hostTimeout(5_000, started.notified()).await.unwrap();
         let second = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[invocation("b0", "20000")], &fixture.handler,
-            None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-            "configuration-owner".into(), Default::default(),
+            None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
         )).await.unwrap().unwrap();
         assert_eq!(second.results[0].result.toString(), "b0");
         assert_eq!(*events.lock().unwrap(), ["start:a0", "start:b0", "finish:b0"]);
@@ -3494,8 +3957,7 @@ mod tests {
         };
         let finalBatch = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[wait], &fixture.handler,
-            None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-            "configuration-owner".into(), Default::default(),
+            None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
         )).await.unwrap().unwrap();
         let finalReceipt: Value = serde_json::from_str(&finalBatch.results[0].result.toString()).unwrap();
         assert_eq!(finalReceipt["status"], "completed");
@@ -3566,7 +4028,7 @@ mod tests {
         }
         let assets = Box::leak(vec![RuntimePluginAsset {
             name: "parallel_probe.toolpkg", sha256: "",
-            bytes: Box::leak(archive.finish().unwrap().into_inner().into_boxed_slice()),
+            source: BundledAssetSource::Embedded(Box::leak(archive.finish().unwrap().into_inner().into_boxed_slice())),
         }].into_boxed_slice());
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
@@ -3613,11 +4075,9 @@ mod tests {
         let second = invocations("b");
         let batches = hostTimeout(10_000, futures_util::future::try_join(
             ToolExecutionManager::executeInvocations(&first, &fixture.handler,
-                None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-                "configuration-owner".into(), Default::default()),
+                None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default()),
             ToolExecutionManager::executeInvocations(&second, &fixture.handler,
-                None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-                "configuration-owner".into(), Default::default()),
+                None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default()),
         )).await.expect("Different batches must enter the same JS realm concurrently").unwrap();
         let mut orders = Vec::new();
         for (batch, labels) in [(batches.0, ["a0", "a1"]), (batches.1, ["b0", "b1"])] {
@@ -3646,7 +4106,7 @@ mod tests {
         fixture.handler.addToolHook(hooks.clone());
         fixture.handler.registerSharedTool("pipeline_probe".into(), Arc::new(SharedProbe::default()), ToolRegistrationVisibility::INTERNAL);
         let turn = ToolRuntimeContext { callerName: None, callerChatId: Some("chat-A".into()), callerParticipantId:None,
-            workspacePath:None,workspaceFolders:Vec::new(),toolExposureMode:ToolExposureMode::FULL,
+            workspacePath:None,workspaceFolders:Vec::new(),
             extensionOwner:"configuration-owner".into(), executionData: Default::default() };
         let a = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), async {
             ToolInvocationContext::capture(fixture.handler.clone()).withHook("outer-hook")
@@ -3700,7 +4160,7 @@ mod tests {
         }
         fixture.handler.registerSharedTool("typed_probe".into(), Arc::new(TypedProbe), ToolRegistrationVisibility::INTERNAL);
         let request = ToolCall { name:"typed_probe".into(),parameters:BTreeMap::from([("value".into(),Value::Null)]) };
-        let denied = fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai { exposure:ToolExposureMode::FULL }).await.unwrap();
+        let denied = fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai).await.unwrap();
         assert!(!denied[0].success);
         assert_eq!(DECODED.load(Ordering::SeqCst),1);
         assert_eq!(EXECUTED.load(Ordering::SeqCst),0);
@@ -3711,7 +4171,7 @@ mod tests {
             permissions.saveAiPermissionMode(mode).unwrap();
             permissions.clearAsyncPermissionRequester();
             let unavailable = fixture.handler.executeToolInvocation(&request,
-                ToolExecutionPolicy::Ai { exposure:ToolExposureMode::FULL }).await.unwrap();
+                ToolExecutionPolicy::Ai).await.unwrap();
             decoded += 1;
             assert!(!unavailable[0].success);
             assert_eq!(unavailable[0].error.as_deref(), Some(
@@ -3726,7 +4186,7 @@ mod tests {
                     crate::tools::ToolPermissionSystem::PermissionRequestResult::ERROR(reason.into())
                 });
                 let failed = fixture.handler.executeToolInvocation(&request,
-                    ToolExecutionPolicy::Ai { exposure:ToolExposureMode::FULL }).await.unwrap();
+                    ToolExecutionPolicy::Ai).await.unwrap();
                 decoded += 1;
                 assert!(!failed[0].success);
                 assert_eq!(failed[0].error, Some(format!("Tool approval failed: {reason}")));
@@ -3826,13 +4286,13 @@ mod tests {
         let turn = ToolRuntimeContext {
             callerName: None, callerChatId: Some("background-chat".into()), callerParticipantId: None,
             workspacePath: Some("/operitapp/workspaces/example".into()), workspaceFolders: Vec::new(),
-            toolExposureMode: ToolExposureMode::FULL, extensionOwner: "config-owner".into(), executionData: Default::default(),
+             extensionOwner: "config-owner".into(), executionData: Default::default(),
         };
         let request = ToolCall { name: "package_proxy".into(), parameters: BTreeMap::from([
             ("tool_name".into(), json!("fixture:slow")), ("params".into(), json!({})), ("timeout_ms".into(), json!(0)),
         ]) };
         let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &request, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &request, ToolExecutionPolicy::Ai)).await.unwrap();
         let first: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
         assert_eq!(first["status"], "running");
         let id = first["execution_id"].as_str().unwrap().to_string();
@@ -3841,7 +4301,7 @@ mod tests {
             ("execution_id".into(), json!(id)), ("timeout_ms".into(), json!(0)),
         ]) };
         let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &wait, ToolExecutionPolicy::Ai)).await.unwrap();
         let progress: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
         let output = first["output"].as_array().into_iter().flatten()
             .chain(progress["output"].as_array().into_iter().flatten()).collect::<Vec<_>>();
@@ -3852,7 +4312,7 @@ mod tests {
         let completed = hostTimeout(2_000, async {
             loop {
                 let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-                    &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+                    &wait, ToolExecutionPolicy::Ai)).await.unwrap();
                 let value: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
                 if value["status"] == "completed" { break value; }
             }
@@ -3878,7 +4338,7 @@ mod tests {
             ("tool_name".into(), json!("fixture:slow")), ("params".into(), json!({})),
         ]), ..request };
         let mut foreground = Box::pin(ToolExecutionManager::scopeToolRuntimeContext(turn.clone(),
-            fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })));
+            fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai)));
         tokio::select! {
             result = &mut foreground => panic!("Foreground completed before its gated task: {}", result.is_ok()),
             _ = started.notified() => {},
@@ -3889,7 +4349,7 @@ mod tests {
         let completed = hostTimeout(2_000, async {
             loop {
                 let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-                    &implicit, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+                    &implicit, ToolExecutionPolicy::Ai)).await.unwrap();
                 let value: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
                 if value["status"] == "completed" { break value; }
             }
@@ -3902,7 +4362,7 @@ mod tests {
     #[tokio::test]
     async fn package_wait_receives_real_javascript_intermediate_output_and_final_result() {
         static ASSETS: &[RuntimePluginAsset] = &[RuntimePluginAsset {
-            name: "execution_probe.js", sha256: "", bytes: br#"/* METADATA
+            name: "execution_probe.js", sha256: "", source: BundledAssetSource::Embedded(br#"/* METADATA
             {"name":"execution_probe","description":"Execution output probe","enabledByDefault":true,
              "tools":[{"name":"run","description":"Emit output around a native dependency","parameters":[]}]}
             */
@@ -3912,7 +4372,7 @@ mod tests {
                 sendIntermediateResult({phase: 'last'});
                 return 'finished';
             };
-            "#,
+            "#),
         }];
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
@@ -3953,14 +4413,14 @@ mod tests {
         }));
         let turn = ToolRuntimeContext {
             callerName: None, callerChatId: Some("javascript-output-chat".into()), callerParticipantId: None,
-            workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::FULL,
+            workspacePath: None, workspaceFolders: Vec::new(),
             extensionOwner: "config-owner".into(), executionData: Default::default(),
         };
         let proxy = ToolCall { name: "package_proxy".into(), parameters: BTreeMap::from([
             ("tool_name".into(), json!("execution_probe:run")), ("params".into(), json!({})), ("timeout_ms".into(), json!(0)),
         ]) };
         let result = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &proxy, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &proxy, ToolExecutionPolicy::Ai)).await.unwrap();
         let first: Value = serde_json::from_str(&result[0].result.toString()).unwrap();
         assert_eq!(first["status"], "running");
         let id = first["execution_id"].clone();
@@ -3969,12 +4429,12 @@ mod tests {
             ("execution_id".into(), id), ("timeout_ms".into(), json!(0)),
         ]) };
         let result = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &wait, ToolExecutionPolicy::Ai)).await.unwrap();
         let progress: Value = serde_json::from_str(&result[0].result.toString()).unwrap();
         let output = first["output"].as_array().into_iter().flatten()
             .chain(progress["output"].as_array().into_iter().flatten()).collect::<Vec<_>>();
         assert_eq!(output.len(), 1);
-        assert_eq!(serde_json::from_str::<Value>(output[0]["value"].as_str().unwrap()).unwrap(), json!({"phase":"first"}));
+        assert_eq!(serde_json::from_str::<Value>(output[0].as_str().unwrap()).unwrap(), json!({"phase":"first"}));
         let wait = ToolCall { parameters: BTreeMap::from([
             ("execution_id".into(), first["execution_id"].clone()),
         ]), ..wait };
@@ -3983,7 +4443,7 @@ mod tests {
         let completed = hostTimeout(5_000, async {
             loop {
                 let result = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-                    &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+                    &wait, ToolExecutionPolicy::Ai)).await.unwrap();
                 let value: Value = serde_json::from_str(&result[0].result.toString()).unwrap();
                 later.extend(value["output"].as_array().into_iter().flatten().cloned());
                 if value["status"] != "running" { break value; }
@@ -3992,20 +4452,20 @@ mod tests {
         assert_eq!(completed["status"], "completed", "{completed}");
         assert_eq!(completed["result"], "finished");
         assert_eq!(later.len(), 1);
-        assert_eq!(serde_json::from_str::<Value>(later[0]["value"].as_str().unwrap()).unwrap(), json!({"phase":"last"}));
+        assert_eq!(serde_json::from_str::<Value>(later[0].as_str().unwrap()).unwrap(), json!({"phase":"last"}));
     }
 
-    /// Both proxy entry points preserve typed JSON objects and legacy JSON text.
+    /// Package proxy calls preserve typed JSON objects and legacy JSON text.
     #[tokio::test]
     async fn proxy_json_objects_and_legacy_text_resolve_to_identical_parameters() {
         let fixture = PipelineFixture::new();
         let expected = json!({"content": "print(\"\\d+\")\n\n", "enabled": true, "nested": {"items": [1, null]}});
-        for name in ["package_proxy", "proxy"] {
+        for name in ["package_proxy"] {
             let turn = ToolRuntimeContext {
                 callerName: None,
                 callerChatId: Some("chat".into()), callerParticipantId: None,
                 workspacePath: None, workspaceFolders: Vec::new(),
-                toolExposureMode: if name == "proxy" { ToolExposureMode::CLI } else { ToolExposureMode::FULL },
+
                 extensionOwner: "config-owner".into(), executionData: Default::default(),
             };
             for payload in [expected.clone(), Value::String(expected.to_string())] {
@@ -4013,7 +4473,7 @@ mod tests {
                     ("tool_name".into(), json!("files:write")), ("params".into(), payload),
                 ]) };
                 let resolved = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), async {
-                    request.resolveTarget(&ToolInvocationContext::capture(fixture.handler.clone()))
+                    request.resolveTarget()
                 }).await.unwrap();
                 assert_eq!(resolved.name, "files:write");
                 assert_eq!(serde_json::to_value(resolved.parameters).unwrap(), expected);
@@ -4046,18 +4506,17 @@ mod tests {
             (json!({"tool_name": "fixture:probe", "params": "command: [unfinished"}), "expected value"),
             (json!({"tool_name": "fixture:probe", "params": "[]"}), "invalid type: sequence"),
             (json!({"tool_name": "fixture:probe", "params": null}), "Proxy params must be a JSON object or its legacy text encoding"),
-            (json!({"tool_name": "proxy", "params": "{}"}), "Proxy cannot target another proxy"),
+            (json!({"tool_name": "package_proxy", "params": "{}"}), "Proxy cannot target another proxy"),
         ];
-        for name in ["package_proxy", "proxy"] {
-            let exposure = if name == "proxy" { ToolExposureMode::CLI } else { ToolExposureMode::FULL };
+        for name in ["package_proxy"] {
             let turn = ToolRuntimeContext {
                 callerName: None,
                 callerChatId: Some("chat".into()), callerParticipantId: None,
                 workspacePath: None, workspaceFolders: Vec::new(),
-                toolExposureMode: exposure.clone(), extensionOwner: "config-owner".into(),
+                extensionOwner: "config-owner".into(),
                 executionData: Default::default(),
             };
-            for policy in [ToolExecutionPolicy::Ai { exposure }, ToolExecutionPolicy::Direct] {
+            for policy in [ToolExecutionPolicy::Ai, ToolExecutionPolicy::Direct] {
                 for (parameters, expectedError) in &invalid {
                     let request = ToolCall {
                         name: name.into(),
@@ -4075,7 +4534,7 @@ mod tests {
                     assert!(error.contains(expectedError), "{error}");
                     assert_eq!(probe.calls.load(Ordering::SeqCst), calls);
                     assert_eq!(probe.accessCalls.load(Ordering::SeqCst), accessCalls);
-                    if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
+                    if matches!(policy, ToolExecutionPolicy::Ai) {
                         assert_eq!(hooks.take(), ["requested", "result", "finished"]);
                     } else {
                         assert!(hooks.take().is_empty());
@@ -4093,7 +4552,7 @@ mod tests {
                     let ToolResultData::JsonResultData(data) = &results[0].result else { panic!("Expected probe result") };
                     assert_eq!(data.value["parameters"], json!({"command": "git status", "timeoutMs": "120000"}));
                     assert_eq!(probe.calls.load(Ordering::SeqCst), calls + 1);
-                    if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
+                    if matches!(policy, ToolExecutionPolicy::Ai) {
                         assert_eq!(hooks.take(), ["requested", "intercept", "started", "result", "finished"]);
                     } else {
                         assert!(hooks.take().is_empty());
@@ -4115,10 +4574,7 @@ mod tests {
         let command = "python3 - <<'PY'\nimport json\nprint(json.dumps({}))\nPY";
         let malformed = format!("command: |-\n  {}", command);
         let corrected = json!({"command": command}).to_string();
-        for (name, exposure) in [
-            ("package_proxy", ToolExposureMode::FULL),
-            ("proxy", ToolExposureMode::CLI),
-        ] {
+        for name in ["package_proxy"] {
             let mut fixture = PipelineFixture::new();
             let probe = Arc::new(SharedProbe::default());
             fixture.handler.registerSharedTool(
@@ -4146,7 +4602,7 @@ mod tests {
             }).collect::<Vec<_>>();
             let batch = ToolExecutionManager::executeInvocations(
                 &invocations, &mut fixture.handler,
-                None, Some("chat".into()), None, None, Vec::new(), exposure,
+                None, Some("chat".into()), None, None, Vec::new(),
                 "config-owner".into(), Default::default(),
             ).await.expect("Malformed model parameters must not terminate the chat round");
 
@@ -4156,7 +4612,7 @@ mod tests {
                 let error = result.error.as_deref().unwrap();
                 assert!(error.starts_with("Invalid tool invocation:"), "{error}");
             }
-            assert!(batch.message.contains("<error>"));
+            assert!(batch.message.contains("status=\"error\""));
             assert!(batch.message.contains("Invalid tool invocation:"));
             assert!(batch.results[2].success);
             let result: Value = serde_json::from_str(&batch.results[2].result.toString()).unwrap();
@@ -4164,36 +4620,6 @@ mod tests {
             assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
             assert_eq!(probe.accessCalls.load(Ordering::SeqCst), 1);
         }
-    }
-
-    /// Proves CLI aliases resolve once, with hooks and permission admission restricted to AI calls.
-    #[tokio::test]
-    async fn proxy_resolution_does_not_execute_a_second_lifecycle() {
-        let mut fixture = PipelineFixture::new();
-        let hooks = Arc::new(LifecycleProbe::default());
-        let probe = Arc::new(SharedProbe::default());
-        fixture.handler.addToolHook(hooks.clone());
-        fixture.handler.registerSharedTool("pipeline_probe".into(),probe.clone(),ToolRegistrationVisibility::PUBLIC);
-        fixture.handler.getToolPermissionSystem().setAsyncPermissionRequester(|_, _, _| async {
-            crate::tools::ToolPermissionSystem::PermissionRequestResult::DENY
-        });
-        let turn = ToolRuntimeContext { callerName: None, callerChatId:Some("chat".into()),callerParticipantId:None,
-            workspacePath:None,workspaceFolders:Vec::new(),toolExposureMode:ToolExposureMode::CLI,
-            extensionOwner:"config-owner".into(), executionData: Default::default() };
-        let request = ToolCall { name:"proxy".into(),parameters:BTreeMap::from([
-            ("tool_name".into(),Value::String("pipeline_probe".into())),("params".into(),json!({"nullable":null}))
-        ]) };
-        let denied = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &request,ToolExecutionPolicy::Ai { exposure:ToolExposureMode::CLI })).await.unwrap();
-        assert!(!denied[0].success);
-        assert_eq!(denied[0].toolName,"pipeline_probe");
-        assert_eq!(hooks.take(),["requested","intercept","permission","result","finished"]);
-        assert_eq!(probe.calls.load(Ordering::SeqCst),0);
-        let allowed = ToolExecutionManager::scopeToolRuntimeContext(turn, fixture.handler.executeToolInvocation(&request,ToolExecutionPolicy::Direct)).await.unwrap();
-        assert!(allowed[0].success);
-        assert!(hooks.take().is_empty());
-        assert_eq!(probe.calls.load(Ordering::SeqCst),1);
-        assert_eq!(probe.accessCalls.load(Ordering::SeqCst),1);
     }
 
     /// Builds a file-path access declaration for workspace boundary tests.

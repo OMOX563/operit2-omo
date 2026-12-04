@@ -331,11 +331,23 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     // Keep stored sources removable after a tool is renamed, uninstalled or disconnected.
     const options = [...available, ...[...new Set(draft[key])].filter(name => !available.some(option => option.name === name))
       .map(name => ({ name, displayName: name + "（来源已不可用）", description: "" }))];
-    const children = options.filter(option => (option.name + " " + option.displayName + " " + option.description).toLowerCase().includes(state.toolQuery.toLowerCase())).map(option => check("entity-tool-" + key + "-" + option.name, option.displayName, draft[key].includes(option.name), checked => {
+    const visible = options.filter(option => (option.name + " " + option.displayName + " " + option.description).toLowerCase().includes(state.toolQuery.toLowerCase()));
+    const allSelected = visible.length > 0 && visible.every(option => draft[key].includes(option.name));
+    /** Toggles the current search results without changing selections in other tabs. */
+    const toggleAll = (): void => {
+      assertOwner(); const policy = live.current.toolDraft; if (policy === null) return;
+      const selected = new Set(policy[key]);
+      for (const option of visible) { if (allSelected) selected.delete(option.name); else selected.add(option.name); }
+      update({ toolDraft: { ...policy, [key]: [...selected] } });
+    };
+    const children = visible.map(option => check("entity-tool-" + key + "-" + option.name, option.displayName, draft[key].includes(option.name), checked => {
       assertOwner(); const policy = live.current.toolDraft; if (policy !== null) update({ toolDraft: { ...policy, [key]: checked ? [...policy[key], option.name] : policy[key].filter(name => name !== option.name) } });
     }));
     panel = shell("配置允许使用的工具", ctx.UI.Column({ fillMaxSize: true }, [tabs("entity-tool-tabs", names, state.toolTab, toolTab => update({ toolTab })),
-      ctx.UI.Box({ fillMaxWidth: true, paddingHorizontal: 18, paddingTop: 10 }, field("tool-query", "搜索", state.toolQuery, toolQuery => update({ toolQuery }))),
+      ctx.UI.Row({ fillMaxWidth: true, paddingHorizontal: 18, paddingTop: 10, spacing: 8, verticalAlignment: "center" }, [
+        ctx.UI.Box({ weight: 1 }, field("tool-query", "搜索", state.toolQuery, toolQuery => update({ toolQuery }))),
+        ctx.UI.TextButton({ key: "entity-tool-select-all", text: allSelected ? "取消全选" : "全选", enabled: enabled && visible.length > 0, onClick: toggleAll }),
+      ]),
       ctx.UI.Box({ weight: 1, fillMaxWidth: true }, body("entity-tool-list", children)),
     ]), [cancel, standardButton("entity-primary", "确定", () => { assertOwner(); if (live.current.toolDraft !== null) changeCard({ toolAccessConfig: copy(live.current.toolDraft) }); update({ toolDraft: null }); }, true)], 760, 620, true);
   } else if (state.exporting) {
@@ -367,7 +379,9 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
       standardButton("entity-tag-remove-" + tag.id, "删除", () => { assertOwner(); update({ tagDraft: copy(tag), tagDeleting: true }); }),
     ])), { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 }), [standardButton("entity-tag-create", "创建标签", () => { assertOwner(); update({ tagDraft: { id: "", name: "", description: "", promptContent: "", tagType: "CUSTOM" } }); }), standardButton("entity-cancel", "完成", close)], 620, 560);
   } else if (state.deleting) {
-    panel = shell("确认删除", text(`确定删除“${state.card?.name ?? state.group?.name}”？此操作不可撤销。`), [cancel, standardButton("entity-primary", "删除", remove, true)], 560, 240);
+    const name = state.card?.name ?? state.group?.name;
+    const zh = getLang().toLowerCase().startsWith("zh");
+    panel = shell(zh ? "确认删除" : "Confirm deletion", text(zh ? `确定删除“${name}”？绑定它的聊天将解除绑定。此操作不可撤销。` : `Delete “${name}”? Chats bound to it will be unbound. This cannot be undone.`), [standardButton("entity-cancel", zh ? "取消" : "Cancel", close), standardButton("entity-primary", zh ? "删除" : "Delete", remove, true)], 560, 240);
   } else {
     const pages: ComposeNode[][] = [[], [], []];
     if (state.loading) pages[0].push(ctx.UI.Box({ fillMaxSize: true, contentAlignment: "center" }, ctx.UI.LoadingIndicator({ size: 32 })));

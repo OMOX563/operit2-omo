@@ -1,9 +1,13 @@
 import { receiveSessionRequest, sweepIdleSessions } from "./sessions";
+import { onEnvironmentPrompt } from "./prompt";
+
+export { onEnvironmentPrompt } from "./prompt";
 
 ToolPkg.ipc.on("super_admin.sessions", receiveSessionRequest);
 
 /** Registers a Host-driven clock owned by the plugin rather than individual tool calls. */
 export function registerToolPkg(): boolean {
+    ToolPkg.registerSystemPromptComposeHook({ id: "terminal-environment", function: onEnvironmentPrompt });
     ToolPkg.registerHostEventHook({
         id: "super_admin_idle_sessions", source: "interval",
         trigger: { kind: "interval", intervalMs: 60000 }, function: onClock,

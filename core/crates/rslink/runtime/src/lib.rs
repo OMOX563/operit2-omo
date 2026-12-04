@@ -5,10 +5,9 @@ use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_link::{
     CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventKind, CoreEventStream, CoreLinkError,
     CoreLinkPushSession, CoreRouteRuntime, CoreStreamAttachment, CoreStreamDescriptor,
-    CoreStreamSource, CoreValue, CoreWatchRequest, CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT,
-    CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT, CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT,
-    CORE_STREAM_TARGET,
+    CoreStreamSource, CoreValue, CoreWatchRequest, CORE_STREAM_TARGET,
 };
+pub use operit_link::core_route_embedded_stream_open_args;
 use operit_store::PreferencesDataStore::{Flow, FlowCancellation, StateFlow};
 use operit_util::stream::ReverseStream::{ReverseStream, ReverseStreamSender};
 use operit_util::stream::Stream::Stream;
@@ -118,8 +117,8 @@ pub struct CoreReverseStreamSession {
 /// Accepts Link values for one typed reverse stream item channel.
 #[async_trait]
 trait CoreReverseStreamSender: Send {
-    /// Decodes and delivers one Link item to the typed stream consumer.
-    async fn send(&self, value: CoreValue) -> Result<(), CoreLinkError>;
+    /// Reports delivery separately from a consumer that has already completed.
+    async fn send(&self, value: CoreValue) -> Result<bool, CoreLinkError>;
 
     /// Completes the typed stream consumer input.
     fn close(&mut self);
@@ -137,14 +136,11 @@ where
     T: DeserializeOwned + Send + 'static,
 {
     /// Decodes one Link item and forwards it to the typed stream.
-    async fn send(&self, value: CoreValue) -> Result<(), CoreLinkError> {
+    async fn send(&self, value: CoreValue) -> Result<bool, CoreLinkError> {
         let value = (self.decode)(value).map_err(|error| {
             CoreLinkError::new("INVALID_REVERSE_STREAM_ITEM", error.to_string())
         })?;
-        self.sender
-            .send(value)
-            .await
-            .map_err(CoreLinkError::internal)
+        Ok(self.sender.send(value).await.is_ok())
     }
 
     /// Closes the typed sender after the Link input completes.
@@ -175,7 +171,14 @@ impl CoreReverseStreamSession {
 
     /// Delivers one ordered Link item into the reverse stream.
     pub async fn pushItem(&mut self, value: CoreValue) -> Result<(), CoreLinkError> {
-        self.sender.send(value).await
+        if self.sender.send(value).await? {
+            return Ok(());
+        }
+        self.close().await?;
+        Err(CoreLinkError::new(
+            "REVERSE_STREAM_CLOSED",
+            "The reverse stream consumer completed before accepting this item",
+        ))
     }
 
     /// Completes the reverse stream and waits for its runtime consumer.
@@ -206,7 +209,7 @@ impl CoreLinkPushSession for CoreReverseStreamSession {
 
 /// Extracts a string-keyed argument map from a CoreValue request payload.
 pub fn object_args(args: CoreValue) -> Result<BTreeMap<String, CoreValue>, CoreLinkError> {
-    match args {
+    match args.materialize().map_err(|error| CoreLinkError::new("INVALID_ARGS", error.to_string()))? {
         CoreValue::Map(value) => Ok(value),
         CoreValue::Null => Ok(BTreeMap::new()),
         _ => Err(CoreLinkError::new(
@@ -231,25 +234,24 @@ pub fn to_core_value(value: impl serde::Serialize) -> Result<CoreValue, CoreLink
     operit_link::toCoreValue(value).map_err(|error| CoreLinkError::internal(error.to_string()))
 }
 
+/// Encodes a reply directly into immutable indexed memory without an intermediate value tree.
+pub fn to_core_reply_value(value: impl serde::Serialize) -> Result<CoreValue, CoreLinkError> {
+    operit_link::codec::freezeLink(value).map_err(|error| CoreLinkError::internal(error.to_string()))
+}
+
+/// Reads one revision-owned immutable snapshot without cloning the underlying state tree.
+pub fn core_state_snapshot<T: Serialize + Clone + PartialEq>(state: &StateFlow<T>) -> Result<CoreValue, CoreLinkError> {
+    let (value, attachments) = state.cachedProjection("rslink.snapshot", |value| {
+        operit_link::withCoreStreamCaptureSync(|| to_core_reply_value(value))
+    });
+    operit_link::retainCoreStreamAttachments(&attachments);
+    value
+}
+
 /// Converts a serializable caller argument into a Link request value.
 pub fn to_core_arg_value(value: impl serde::Serialize) -> Result<CoreValue, CoreLinkError> {
     operit_link::toCoreValue(value)
         .map_err(|error| CoreLinkError::new("INVALID_ARGS", error.to_string()))
-}
-
-/// Moves an owned JSON response into Link, reusing its string and map-key allocations.
-pub fn into_core_json_value(value: serde_json::Value) -> Result<CoreValue, CoreLinkError> {
-    Ok(match value {
-        serde_json::Value::Null => CoreValue::Null,
-        serde_json::Value::Bool(value) => CoreValue::Bool(value),
-        serde_json::Value::Number(value) => return to_core_value(value),
-        serde_json::Value::String(value) => CoreValue::String(value),
-        serde_json::Value::Array(values) => CoreValue::List(values.into_iter()
-            .map(into_core_json_value).collect::<Result<_, _>>()?),
-        serde_json::Value::Object(values) => CoreValue::Map(values.into_iter()
-            .map(|(key, value)| Ok((key, into_core_json_value(value)?)))
-            .collect::<Result<_, CoreLinkError>>()?),
-    })
 }
 
 /// Converts one named caller argument into a Link request value.
@@ -1103,34 +1105,6 @@ fn core_route_embedded_stream_source(
     })
 }
 
-/// Adds the route origin metadata required to reopen one embedded stream.
-pub fn core_route_embedded_stream_open_args(
-    open_args: CoreValue,
-    source_mode: &'static str,
-    source_method: String,
-    source_args: CoreValue,
-) -> Result<CoreValue, CoreLinkError> {
-    let CoreValue::Map(mut arguments) = open_args else {
-        return Err(CoreLinkError::new(
-            "INVALID_ARGS",
-            "embedded stream open arguments must be a map",
-        ));
-    };
-    arguments.insert(
-        CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT.to_string(),
-        CoreValue::String(source_method),
-    );
-    arguments.insert(
-        CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT.to_string(),
-        CoreValue::String(source_mode.to_string()),
-    );
-    arguments.insert(
-        CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT.to_string(),
-        source_args,
-    );
-    Ok(CoreValue::Map(arguments))
-}
-
 /// Returns the coarse shape of one Core value for protocol trace logs.
 fn core_value_shape(value: &CoreValue) -> &'static str {
     match value {
@@ -1140,6 +1114,7 @@ fn core_value_shape(value: &CoreValue) -> &'static str {
         CoreValue::Unsigned(_) => "unsigned",
         CoreValue::Float(_) => "float",
         CoreValue::String(_) => "string",
+        CoreValue::Snapshot(_) => "snapshot",
         CoreValue::Bytes(_) => "bytes",
         CoreValue::List(_) => "list",
         CoreValue::Map(_) => "map",
@@ -1155,6 +1130,7 @@ fn core_value_trace_summary(value: &CoreValue) -> String {
         CoreValue::Unsigned(value) => format!("unsigned={value}"),
         CoreValue::Float(value) => format!("float={value}"),
         CoreValue::String(value) => format!("stringLen={}", value.chars().count()),
+        CoreValue::Snapshot(value) => format!("snapshotBytes={}", value.bytes.len()),
         CoreValue::Bytes(value) => format!("bytesLen={}", value.len()),
         CoreValue::List(values) => {
             let last = values.last();
@@ -1254,6 +1230,7 @@ fn core_value_trace_field(value: &CoreValue) -> String {
         CoreValue::Unsigned(value) => value.to_string(),
         CoreValue::Float(value) => value.to_string(),
         CoreValue::String(value) => value.clone(),
+        CoreValue::Snapshot(value) => format!("snapshotBytes={}", value.bytes.len()),
         CoreValue::Bytes(value) => format!("bytesLen={}", value.len()),
         CoreValue::List(values) => format!("listLen={}", values.len()),
         CoreValue::Map(values) => format!("mapKeys={}", values.len()),
@@ -1406,22 +1383,6 @@ mod tests {
     use super::*;
     mod stream_lifecycle;
 
-    #[test]
-    fn owned_json_response_preserves_wire_values_and_string_storage() {
-        let mut value = serde_json::json!({"text": "mixed 中文 text".repeat(512),
-            "values": [null, true, false, -1, 0, 1, i64::MIN, u64::MAX, -0.0, 1.25],
-            "nested": {"array": [], "object": {}}});
-        let text = value["text"].as_str().unwrap().as_ptr();
-        let expected = to_core_value(&value).unwrap();
-        let owned = into_core_json_value(value.take()).unwrap();
-        assert_eq!(owned, expected);
-        let CoreValue::Map(fields) = &owned else { panic!("expected object") };
-        let CoreValue::String(actual) = &fields["text"] else { panic!("expected string") };
-        assert_eq!(actual.as_ptr(), text, "JSON text must move into Link without copying");
-        let encoded = operit_link::encodeLink(&owned).unwrap();
-        assert_eq!(operit_link::decodeLink::<CoreValue>(&encoded).unwrap(), expected);
-    }
-
     #[tokio::test]
     async fn binary_reverse_stream_decoder_keeps_legacy_validation_and_completion() {
         let (sender, mut input) = core_reverse_stream_channel::<Vec<u8>>();
@@ -1437,6 +1398,21 @@ mod tests {
         done.send(Ok(())).unwrap();
         session.close().await.unwrap();
         assert!(input.recv().await.is_none());
+    }
+
+    /// Preserves the service rejection when another item arrives after it ended input.
+    #[tokio::test]
+    async fn reverse_stream_send_reports_consumer_failure() {
+        let (sender, input) = core_reverse_stream_channel::<String>();
+        let (done, completion) = oneshot::channel();
+        let mut session = CoreReverseStreamSession::new(sender, completion);
+        drop(input);
+        done.send(Err(CoreLinkError::new("SERVICE_ERROR", "Input target unavailable")))
+            .unwrap();
+
+        let error = session.pushItem(CoreValue::String("input".into())).await.unwrap_err();
+        assert_eq!(error.code, "SERVICE_ERROR");
+        assert_eq!(error.message, "Input target unavailable");
     }
 
     #[test]
@@ -1465,6 +1441,8 @@ mod tests {
     };
     use operit_link::{
         CoreEventKind, CoreRequestId, CoreRouteRuntime, CoreStream, CORE_INTERNAL_TARGET,
+        CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT, CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT,
+        CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT,
     };
     use serde::{Deserialize, Serialize};
     use std::pin::Pin;

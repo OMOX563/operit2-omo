@@ -64,8 +64,15 @@ fn write_marker(
     .map_err(|error| error.to_string())
 }
 
-fn artifact_marker_root(package_name: &str) -> Result<PathBuf, String> {
-    let config_path = ExtensionStore::default()
+fn artifact_marker_root(tools: &AIToolHandler, package_name: &str) -> Result<PathBuf, String> {
+    let store = ExtensionStore::new(
+        tools
+            .getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Market installs require the runtime storage host"),
+    );
+    let config_path = store
         .configPath(package_name)
         .or_else(|_| ExtensionStore::configPathForScope(package_name, "device"))?;
     Ok(RuntimeStorePaths::default().runtime_storage_path(&config_path))
@@ -104,7 +111,7 @@ fn installed_marker_installations(
         installations.push((
             "package",
             package_name.clone(),
-            artifact_marker_root(&package_name)?,
+            artifact_marker_root(tools, &package_name)?,
         ));
     }
     for skill in operit_tools::tools::skill_runtime::SkillRepository::SkillRepository::getInstance(&tools.getContext(), tools.runtimeSupport())
@@ -193,7 +200,7 @@ pub(super) async fn install_artifact(
         .prepareMarketArtifactDownload(file_name)?;
     let fs = host.vfs()?;
     let result = async {
-        MarketStatsApiService::new().download_asset_to_file(&asset_id, &target, &fs)?;
+        MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(host.runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), host.httpHost.clone().ok_or("Marketplace requires HTTP")?).download_asset_to_file(&asset_id, &target, &fs)?;
         let import = packages.lock().map_err(|error| error.to_string())?
             .addMarketArtifactFile(target.clone(), digest);
         Ok(import.await)
@@ -211,7 +218,7 @@ pub(super) async fn install_entry(
     entry_id: &str,
     requested_version_id: Option<&str>,
 ) -> Result<String, String> {
-    let entry = MarketStatsApiService::new().get_entry_by_id(entry_id)?;
+    let entry = MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(host.runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), host.httpHost.clone().ok_or("Marketplace requires HTTP")?).get_entry_by_id(entry_id)?;
     let version_id = requested_version_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
@@ -254,7 +261,7 @@ pub(super) async fn install_entry(
                 .ok_or("Installed artifact package id is missing")?;
             write_marker(
                 &fs,
-                &artifact_marker_root(runtime_id)?,
+                &artifact_marker_root(tools, runtime_id)?,
                 &entry.id,
                 version_id,
             )?;

@@ -18,6 +18,7 @@ import 'MarkdownBlockQuote.dart';
 import 'MarkdownFootnotes.dart';
 import 'MarkdownImageRenderer.dart';
 import 'MarkdownInlineSpannable.dart';
+import 'MarkdownSpanRangeIndex.dart';
 import 'MarkdownLatexBlock.dart';
 import 'StreamMarkdownRendererState.dart';
 import '../../features/chat/components/part/CustomXmlRenderer.dart';
@@ -107,6 +108,10 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
   bool _streamDone = false;
   bool _streamDoneNotified = false;
   int _startGeneration = 0;
+  Stopwatch? _staticPreparation;
+  int _staticSplitMicros = 0;
+  int _staticNodesMicros = 0;
+  bool _staticCacheHit = false;
 
   @override
   void initState() {
@@ -165,9 +170,14 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
 
     final stream = widget.contentStream;
     _streamDone = stream == null;
+    _staticPreparation = stream == null ? (Stopwatch()..start()) : null;
+    _staticSplitMicros = 0;
+    _staticNodesMicros = 0;
+    _staticCacheHit = false;
     if (stream == null) {
       final cachedNodes = _staticMarkdownNodeCache.get(widget.content);
       if (cachedNodes != null) {
+        _staticCacheHit = true;
         _rendererState.reset();
         _streamDone = true;
         _rendererState.collectedContent.write(widget.content);
@@ -204,6 +214,7 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     if (!mounted || generation != _startGeneration) {
       return;
     }
+    _staticSplitMicros = _staticPreparation!.elapsedMicroseconds;
     // Keep the live tree visible until the persisted source has been parsed.
     _rendererState.reset();
     for (final event in events) {
@@ -214,6 +225,8 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _rendererState.streamParsingCompletedSuccessfully = true;
     _synchronizeRenderNodes(isStreaming: false);
     _staticMarkdownNodeCache.put(content, _rendererState.renderNodes);
+    _staticNodesMicros =
+        _staticPreparation!.elapsedMicroseconds - _staticSplitMicros;
     for (var index = 0; index < _rendererState.renderNodes.length; index++) {
       _rendererState.nodeAnimationStates[_nodeKeyForIndex(_rendererId, index)] =
           true;
@@ -222,19 +235,31 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _notifyContentReady(generation);
   }
 
-  /// Reports static render readiness after its completed nodes have painted once.
+  /// Reports first paint and separates slow parser round trips from local preparation and layout.
   void _notifyContentReady(int generation) {
     final callback = widget.onContentReady;
-    if (callback == null) {
-      return;
-    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           generation != _startGeneration ||
           widget.contentStream != null) {
         return;
       }
-      callback();
+      final timer = _staticPreparation;
+      _staticPreparation = null;
+      if (timer != null &&
+          timer.elapsedMilliseconds >= 200 &&
+          ClientLogger.isInitialized) {
+        ClientLogger.v(
+          'chat_render.markdown rendererId=$_rendererId '
+          'chars=${widget.content.length} cacheHit=$_staticCacheHit '
+          'splitMs=${_staticSplitMicros ~/ 1000} '
+          'nodesMs=${_staticNodesMicros ~/ 1000} '
+          'toFirstPaintMs=${timer.elapsedMilliseconds}',
+          tag: 'ChatRenderTrace',
+          verboseLevel: VerboseLevel.level2,
+        );
+      }
+      callback?.call();
     });
   }
 
@@ -534,6 +559,8 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
       <String, _CachedSingleMarkdownNode>{};
   final Map<String, _CachedMarkdownGroup> _groupCache =
       <String, _CachedMarkdownGroup>{};
+  final Map<int, _CachedMarkdownMergeMatch> _mergeMatchCache = {};
+  final Map<String, _CachedMarkdownMerge> _mergeCache = {};
 
   @override
   void didUpdateWidget(covariant _MarkdownNodeColumn oldWidget) {
@@ -547,10 +574,19 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
         oldWidget.showThinkingProcess != widget.showThinkingProcess ||
         oldWidget.initialThinkingExpanded != widget.initialThinkingExpanded ||
         oldWidget.allowExpandedThinkingFullHeight !=
-            widget.allowExpandedThinkingFullHeight) {
+            widget.allowExpandedThinkingFullHeight ||
+        oldWidget.splitMarkdownContent != widget.splitMarkdownContent) {
       _singleNodeCache.clear();
       _groupCache.clear();
+      _mergeMatchCache.clear();
+      _mergeCache.clear();
     }
+    _mergeMatchCache.removeWhere(
+      (_, cached) => cached.match.endIndexInclusive >= widget.nodes.length,
+    );
+    _mergeCache.removeWhere(
+      (_, cached) => cached.match.endIndexInclusive >= widget.nodes.length,
+    );
   }
 
   @override
@@ -676,10 +712,36 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
     ) {
       final mergeKey =
           'merge-${widget.rendererId}-$renderInstanceKeyPrefix-${match.stableKey}';
-      return KeyedSubtree(
+      final nodes = widget.nodes.sublist(
+        match.startIndex,
+        match.endIndexInclusive + 1,
+      );
+      final xmlStreams = <Stream<String>?>[
+        for (var i = match.startIndex; i <= match.endIndexInclusive; i++)
+          widget.xmlNodeStreams[i],
+      ];
+      final xmlMarkdownEventStreams = <Stream<Object>?>[
+        for (var i = match.startIndex; i <= match.endIndexInclusive; i++)
+          widget.xmlMarkdownEventStreams[i],
+      ];
+      final isVisible = isVisibleAt(match.startIndex);
+      final cached = _mergeCache[mergeKey];
+      if (cached != null &&
+          cached.match.startIndex == match.startIndex &&
+          cached.match.endIndexInclusive == match.endIndexInclusive &&
+          cached.isVisible == isVisible &&
+          _markdownNodeListEquals(cached.nodes, nodes) &&
+          _streamListIdentical(cached.xmlStreams, xmlStreams) &&
+          _streamListIdentical(
+            cached.xmlMarkdownEventStreams,
+            xmlMarkdownEventStreams,
+          )) {
+        return cached.widget;
+      }
+      final rendered = KeyedSubtree(
         key: ValueKey<String>(mergeKey),
         child: _AnimatedMarkdownNode(
-          isVisible: isVisibleAt(match.startIndex),
+          isVisible: isVisible,
           child: widget.mergeRender.renderMerge(
             match: match,
             nodes: widget.nodes,
@@ -693,6 +755,49 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
           ),
         ),
       );
+      _mergeCache[mergeKey] = _CachedMarkdownMerge(
+        match: match,
+        nodes: nodes,
+        xmlStreams: xmlStreams,
+        xmlMarkdownEventStreams: xmlMarkdownEventStreams,
+        isVisible: isVisible,
+        widget: rendered,
+      );
+      while (widget.scrollController != null &&
+          _mergeCache.length > _markdownViewportWidgetCacheLimit) {
+        _mergeCache.remove(_mergeCache.keys.first);
+      }
+      return rendered;
+    }
+
+    /// Reuses closed source ranges while allowing pending matches to acquire results.
+    MarkdownMergeMatch? matchAt(int index, int endIndexInclusive) {
+      final cached = _mergeMatchCache[index];
+      if (cached != null &&
+          cached.match.endIndexInclusive <= endIndexInclusive &&
+          cached.matches(widget.nodes)) {
+        return cached.match;
+      }
+      final match = widget.mergeRender.match(
+        nodes: widget.nodes,
+        startIndex: index,
+        endIndexInclusive: endIndexInclusive,
+      );
+      _mergeMatchCache.remove(index);
+      if (match != null) {
+        _validateMarkdownMergeMatch(match, index, endIndexInclusive);
+        if (!match.canExtend) {
+          _mergeMatchCache[index] = _CachedMarkdownMergeMatch(
+            match: match,
+            nodes: widget.nodes.sublist(index, match.endIndexInclusive + 1),
+          );
+        }
+      }
+      while (widget.scrollController != null &&
+          _mergeMatchCache.length > _markdownViewportWidgetCacheLimit) {
+        _mergeMatchCache.remove(_mergeMatchCache.keys.first);
+      }
+      return match;
     }
 
     /// Renders a source range after applying the configured merge strategy.
@@ -704,13 +809,8 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
     }) sync* {
       var index = startIndex;
       while (index <= endIndexInclusive) {
-        final match = widget.mergeRender.match(
-          nodes: widget.nodes,
-          startIndex: index,
-          endIndexInclusive: endIndexInclusive,
-        );
+        final match = matchAt(index, endIndexInclusive);
         if (match != null) {
-          _validateMarkdownMergeMatch(match, index, endIndexInclusive);
           yield () => renderMergeMatch(match, renderInstanceKeyPrefix);
           index = match.endIndexInclusive + 1;
           continue;
@@ -893,6 +993,43 @@ class _CachedSingleMarkdownNode {
   final bool isLastNode;
   final Stream<String>? xmlStream;
   final Stream<Object>? xmlMarkdownEventStream;
+  final Widget widget;
+}
+
+/// Retains the immutable source of a match that cannot absorb later nodes.
+class _CachedMarkdownMergeMatch {
+  /// Stores a detached range snapshot so mutable render lists cannot alter it.
+  const _CachedMarkdownMergeMatch({required this.match, required this.nodes});
+
+  final MarkdownMergeMatch match;
+  final List<MarkdownNodeStable> nodes;
+
+  /// Invalidates reuse when any node in the owned range changes.
+  bool matches(List<MarkdownNodeStable> current) {
+    for (var offset = 0; offset < nodes.length; offset++) {
+      if (nodes[offset] != current[match.startIndex + offset]) return false;
+    }
+    return true;
+  }
+}
+
+/// Reuses an unchanged merged subtree independently of its surrounding group.
+class _CachedMarkdownMerge {
+  /// Freezes the range, stream identities, and visibility used to build a subtree.
+  const _CachedMarkdownMerge({
+    required this.match,
+    required this.nodes,
+    required this.xmlStreams,
+    required this.xmlMarkdownEventStreams,
+    required this.isVisible,
+    required this.widget,
+  });
+
+  final MarkdownMergeMatch match;
+  final List<MarkdownNodeStable> nodes;
+  final List<Stream<String>?> xmlStreams;
+  final List<Stream<Object>?> xmlMarkdownEventStreams;
+  final bool isVisible;
   final Widget widget;
 }
 

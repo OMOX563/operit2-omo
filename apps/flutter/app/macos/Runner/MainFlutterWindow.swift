@@ -63,6 +63,7 @@ class MainFlutterWindow: NSWindow {
 
   /// Creates the Flutter engine while retaining the window after close.
   override func awakeFromNib() {
+    title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String
     isReleasedWhenClosed = false
     observeLifecycle()
     let flutterViewController = FlutterViewController()

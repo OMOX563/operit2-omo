@@ -12,7 +12,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::PreferencesEncryption::PreferencesEncryption;
-use crate::RuntimeStorageHost::{defaultRuntimeStorageHost, runtimeStoragePath};
+use crate::RuntimeStorageHost::runtimeStoragePath;
 use crate::SyncOperationStore::{
     NewSyncOperation, SyncOperation, SyncOperationSemantics, SyncOperationStore,
     SyncOperationStoreError,
@@ -555,11 +555,18 @@ pub struct StateFlow<T> {
 
 struct StateFlowInner<T> {
     value: Mutex<T>,
+    projections: Mutex<HashMap<(&'static str, std::any::TypeId), StateProjection<T>>>,
     version: Mutex<u64>,
     changed: Condvar,
     subscribers: Mutex<StateFlowSubscribers<T>>,
     upstreamSubscription: Mutex<Option<FlowSubscription>>,
     upstreamStateSubscriptions: Mutex<Vec<StateFlowUpstreamSubscription>>,
+}
+
+/// Rebuilds an owner's immutable projection when its source revision changes.
+struct StateProjection<T> {
+    value: Box<dyn std::any::Any + Send + Sync>,
+    project: Box<dyn Fn(&T) -> Box<dyn std::any::Any + Send + Sync> + Send + Sync>,
 }
 
 struct StateFlowSubscribers<T> {
@@ -613,6 +620,7 @@ where
         Self {
             inner: Arc::new(StateFlowInner {
                 value: Mutex::new(initialValue),
+                projections: Mutex::new(HashMap::new()),
                 version: Mutex::new(0),
                 changed: Condvar::new(),
                 subscribers: Mutex::new(StateFlowSubscribers {
@@ -667,6 +675,22 @@ where
             StateFlow { inner }.set_value(value);
             true
         }
+    }
+
+    /// Reuses a named projection of the current revision without cloning its source value.
+    /// A projection key and result type must identify one context-free transformation.
+    #[allow(non_snake_case)]
+    pub fn cachedProjection<R: Clone + Send + Sync + 'static>(
+        &self, key: &'static str, project: impl Fn(&T) -> R + Send + Sync + 'static,
+    ) -> R {
+        let value = self.inner.value.lock().expect("StateFlow value mutex must not be poisoned");
+        let mut projections = self.inner.projections.lock().expect("StateFlow projection mutex must not be poisoned");
+        projections.entry((key, std::any::TypeId::of::<R>()))
+            .or_insert_with(|| StateProjection {
+                value: Box::new(project(&value)),
+                project: Box::new(move |value| Box::new(project(value))),
+            })
+            .value.downcast_ref::<R>().expect("projection result type must match its key").clone()
     }
 
     /// Returns the current state value.
@@ -788,6 +812,9 @@ where
         if *guard == value {
             return;
         }
+        for projection in self.inner.projections.lock().expect("StateFlow projection mutex must not be poisoned").values_mut() {
+            projection.value = (projection.project)(&value);
+        }
         *guard = value;
         let mut version = self
             .inner
@@ -823,6 +850,9 @@ where
             .lock()
             .expect("StateFlow value mutex must not be poisoned");
         if *guard == expect {
+            for projection in self.inner.projections.lock().expect("StateFlow projection mutex must not be poisoned").values_mut() {
+                projection.value = (projection.project)(&update);
+            }
             *guard = update;
             let mut version = self
                 .inner
@@ -2418,19 +2448,6 @@ impl CoreNodeSecretStore {
         self
     }
 
-    /// Opens plaintext node-local secrets through the default runtime storage host.
-    pub fn new(path: PathBuf) -> Self {
-        let storageHost = defaultRuntimeStorageHost();
-        let storagePath = runtimeStoragePath(&path);
-        Self {
-            inner: PreferencesDataStore::newNodeLocalWithResolvedPath(
-                storageHost,
-                path,
-                storagePath,
-                false,
-            ),
-        }
-    }
 
     /// Opens plaintext node-local secrets through an explicit runtime storage host.
     #[allow(non_snake_case)]
@@ -2948,20 +2965,17 @@ impl Drop for PreferencesDataStoreFlowSubscription {
 }
 
 impl PreferencesDataStore {
-    /// Creates a preferences store backed by the default runtime storage host.
-    pub fn new(path: PathBuf) -> Self {
-        let storageHost = defaultRuntimeStorageHost();
+
+    /// Creates a preferences store over the explicitly supplied runtime storage
+    /// host at one physical runtime path.
+    pub fn newWithStoragePath(
+        storageHost: Arc<dyn RuntimeStorageHost>,
+        path: PathBuf,
+    ) -> Self {
         let storagePath = runtimeStoragePath(&path);
         Self::newSpaceWithResolvedPath(storageHost, path, storagePath, false)
     }
 
-    #[allow(non_snake_case)]
-    /// Creates an encrypted Space preferences store backed by the default runtime storage host.
-    pub fn newEncrypted(path: PathBuf) -> Self {
-        let storageHost = defaultRuntimeStorageHost();
-        let storagePath = runtimeStoragePath(&path);
-        Self::newSpaceWithResolvedPath(storageHost, path, storagePath, true)
-    }
 
     #[allow(non_snake_case)]
     /// Creates a Space preferences store backed by an explicit storage host and path.
@@ -3102,9 +3116,15 @@ impl PreferencesDataStore {
         Ok(schema.currentVersion)
     }
 
+    /// Caches business values and unfinished commit intent; replay metadata belongs to the journal.
     pub(crate) fn publishCommitted(&self, preferences: &Preferences) {
         let mut loaded = self.sharedState.preferences.lock().expect("preferences cache mutex");
-        loaded.preferences = preferences.clone();
+        loaded.preferences = Preferences {
+            values: preferences.values.clone(),
+            commit: preferences.commit.clone(),
+            legacy: preferences.legacy.clone(),
+            ..emptyPreferences()
+        };
         loaded.loaded = true;
     }
 
@@ -3214,13 +3234,7 @@ impl PreferencesDataStore {
             return Ok(());
         }
         self.writeStoredPreferencesUnlocked(&preferences)?;
-        let mut loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        loaded.preferences = preferences;
-        drop(loaded);
+        self.publishCommitted(&preferences);
         self.notifyChanged();
         Ok(())
     }
@@ -3459,16 +3473,8 @@ impl PreferencesDataStore {
             self.writeStoredPreferencesUnlocked(&preferences)
                 .map_err(E::from)?;
         }
-        preferences.pendingMutations.clear();
-        let mut loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        let retain = self.syncDescriptor.is_some() || self.storageHost.retainPreferencesCache();
-        loaded.loaded = retain;
-        loaded.preferences = if retain { preferences } else { emptyPreferences() };
-        drop(loaded);
+        self.publishCommitted(&preferences);
+        self.releaseNodeLocalCacheUnlocked();
         drop(_transaction);
         self.notifyChanged();
         Ok(result)
@@ -3510,6 +3516,9 @@ impl PreferencesDataStore {
         let mut currentPreferences = self
             .loadedPreferences()
             .expect("PreferencesDataStore must be loaded before replacement");
+        if self.syncDescriptor.is_some() {
+            crate::Transaction::preference::recover(self, &mut currentPreferences)?;
+        }
         let migrated = self.migratePreferencesToCurrentSchema(&mut currentPreferences)?;
         if let Some(schema) = &self.schema {
             preferences.set(&Self::schemaVersionKey(), schema.currentVersion);
@@ -3519,15 +3528,8 @@ impl PreferencesDataStore {
             return Ok(());
         }
         self.persistEditUnlocked(currentPreferences, &mut preferences)?;
-        let mut loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        let retain = self.syncDescriptor.is_some() || self.storageHost.retainPreferencesCache();
-        loaded.loaded = retain;
-        loaded.preferences = if retain { preferences } else { emptyPreferences() };
-        drop(loaded);
+        self.publishCommitted(&preferences);
+        self.releaseNodeLocalCacheUnlocked();
         drop(_transaction);
         self.notifyChanged();
         Ok(())
@@ -4017,5 +4019,37 @@ impl PreferencesDataStore {
     }
     pub(crate) fn migrateSyncedEntries(&self, version: u32, baseline: &Preferences, entries: &mut Vec<PreferencesSyncedEntry>) -> Result<(), PreferencesDataStoreError> {
         crate::Transaction::preference::migrate_entries(self,version,baseline,entries)
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::StateFlow;
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    /// A cached projection belongs to one state owner and is invalidated by both writer APIs.
+    #[test]
+    fn projections_follow_the_state_owner_and_revision() {
+        let first = StateFlow::new(vec![1; 10_000]);
+        let second = StateFlow::new(vec![2; 10_000]);
+        let builds = Arc::new(AtomicUsize::new(0));
+        let read = |state: &StateFlow<Vec<i32>>| {
+            let builds = builds.clone();
+            state.cachedProjection("test.snapshot", move |value| {
+                builds.fetch_add(1, Ordering::SeqCst);
+                Arc::new(value.clone())
+            })
+        };
+        let initial = read(&first);
+        assert!(Arc::ptr_eq(&initial, &read(&first)));
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+        assert_eq!(read(&second)[0], 2);
+        first.set_value(vec![3; 10_000]);
+        assert_eq!(builds.load(Ordering::SeqCst), 3);
+        assert_eq!(read(&first)[0], 3);
+        assert_eq!(initial[0], 1);
+        assert!(first.compare_and_set(vec![3; 10_000], vec![4; 10_000]));
+        assert_eq!(read(&first)[0], 4);
+        assert_eq!(builds.load(Ordering::SeqCst), 4);
     }
 }

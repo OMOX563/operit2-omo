@@ -1,11 +1,10 @@
+use operit_link::CoreBuffer;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine;
 use operit_host_api::TerminalProfiles::{
-    TerminalDistribution, TerminalInstallProgressCallback, TerminalProfileSettings,
+    TerminalDistribution, TerminalDistributionStorage, TerminalInstallProgressCallback, TerminalProfileSettings,
     TerminalProfileSupport,
 };
 use operit_host_api::{HostRuntimeTaskSchedulerHost, TerminalHost, TerminalSessionListEntry};
@@ -96,11 +95,15 @@ fn terminal_install_jobs() -> &'static Mutex<Vec<TerminalInstallJob>> {
 impl TerminalInstallJob {
     /// Reports whether this attempt has released its installation resources.
     fn isFinished(&self) -> bool {
-        matches!(self.snapshot.state.as_str(), "completed" | "failed" | "cancelled")
+        matches!(
+            self.snapshot.state.as_str(),
+            "completed" | "failed" | "cancelled"
+        )
     }
 }
 
 /// Facade over host terminal APIs and shared terminal output streams.
+#[derive(Clone)]
 pub struct RuntimeTerminalService {
     terminalHost: Arc<dyn TerminalHost>,
     context: HostManager,
@@ -109,18 +112,18 @@ pub struct RuntimeTerminalService {
 #[derive(Clone, Debug)]
 /// Stream wrapper exposing PTY output to Kotlin-style collectors.
 pub struct RuntimeTerminalPtyOutputStream {
-    upstream: MutableSharedStreamImpl<String>,
+    upstream: MutableSharedStreamImpl<CoreBuffer>,
 }
 
 impl RuntimeTerminalPtyOutputStream {
     /// Wraps a shared PTY output stream.
-    pub fn new(upstream: MutableSharedStreamImpl<String>) -> Self {
+    pub fn new(upstream: MutableSharedStreamImpl<CoreBuffer>) -> Self {
         Self { upstream }
     }
 }
 
 impl Stream for RuntimeTerminalPtyOutputStream {
-    type Item = String;
+    type Item = CoreBuffer;
 
     /// Collects PTY output asynchronously until the host closes the stream.
     fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
@@ -130,7 +133,7 @@ impl Stream for RuntimeTerminalPtyOutputStream {
 
 #[derive(Clone)]
 struct TerminalPtyOutputEntry {
-    stream: MutableSharedStreamImpl<String>,
+    stream: MutableSharedStreamImpl<CoreBuffer>,
 }
 
 static TERMINAL_PTY_OUTPUT_STREAMS: OnceLock<Mutex<HashMap<String, TerminalPtyOutputEntry>>> =
@@ -159,18 +162,23 @@ fn runtime_terminal_session_info(session: TerminalSessionListEntry) -> RuntimeTe
     }
 }
 
+/// Lists live PTY processes without counting retained completion records as active sessions.
 fn load_terminal_sessions(
     terminalHost: &dyn TerminalHost,
 ) -> Result<Vec<RuntimeTerminalSessionInfo>, String> {
-    terminalHost
+    let sessions = terminalHost
         .listSessions()
-        .map_err(|error| error.message)
-        .map(|sessions| {
-            sessions
-                .into_iter()
-                .map(runtime_terminal_session_info)
-                .collect()
-        })
+        .map_err(|error| error.message)?;
+    let mut active = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let exitCode = terminalHost
+            .pollPtyExitCode(&session.sessionId)
+            .map_err(|error| error.message)?;
+        if exitCode.is_none() {
+            active.push(runtime_terminal_session_info(session));
+        }
+    }
+    Ok(active)
 }
 
 fn publish_terminal_sessions(
@@ -202,73 +210,26 @@ fn start_terminal_pty_output_reader(
     terminalHost: Arc<dyn TerminalHost>,
     taskScheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
     sessionId: String,
-    stream: MutableSharedStreamImpl<String>,
+    stream: MutableSharedStreamImpl<CoreBuffer>,
 ) {
-    let scheduledTaskScheduler = taskScheduler.clone();
     taskScheduler
         .scheduleHostRuntimeAsyncTask(
             "operit-terminal-pty-output",
             Box::new(move || {
                 Box::pin(async move {
-                    // Keep one request thread and yield to the shared timer instead
-                    // of creating a new OS thread for every 40 ms polling turn.
-                    while poll_terminal_pty_output(terminalHost.as_ref(), &sessionId, &stream) {
-                        if scheduledTaskScheduler
-                            .waitForHostRuntimeDelay(40)
-                            .await
-                            .is_err()
-                        {
-                            close_terminal_pty_output_stream(&sessionId);
-                            break;
+                    loop {
+                        match terminalHost.nextPtySessionOutput(&sessionId).await {
+                            Ok(Some(data)) => stream.emit(CoreBuffer(data.into())),
+                            Ok(None) | Err(_) => break,
                         }
                     }
+                    // The host drains its final bytes before producing EOF.
+                    let _ = publish_terminal_sessions(terminalHost.as_ref());
+                    close_terminal_pty_output_stream(&sessionId);
                 })
             }),
         )
         .expect("terminal PTY output task must be scheduled");
-}
-
-/// Reads one batch; false terminates the session's single asynchronous reader.
-fn poll_terminal_pty_output(
-    terminalHost: &dyn TerminalHost,
-    sessionId: &str,
-    stream: &MutableSharedStreamImpl<String>,
-) -> bool {
-    if !terminal_pty_output_streams()
-        .lock()
-        .expect("terminal pty output streams mutex poisoned")
-        .contains_key(sessionId)
-    {
-        return false;
-    }
-    match terminalHost.readPtySession(sessionId) {
-        Ok(data) if !data.is_empty() => stream.emit(STANDARD.encode(data)),
-        Ok(_) => {}
-        Err(_) => {
-            close_terminal_pty_output_stream(sessionId);
-            return false;
-        }
-    }
-
-    match terminalHost.pollPtyExitCode(sessionId) {
-        Ok(Some(_)) => {
-            // Drain bytes arriving between the read and the exit observation.
-            if let Ok(data) = terminalHost.readPtySession(sessionId) {
-                if !data.is_empty() {
-                    stream.emit(STANDARD.encode(data));
-                }
-            }
-            publish_terminal_sessions(terminalHost)
-                .expect("TerminalHost.listSessions must succeed after PTY exit");
-            close_terminal_pty_output_stream(sessionId);
-            false
-        }
-        Ok(None) => true,
-        Err(_) => {
-            close_terminal_pty_output_stream(sessionId);
-            false
-        }
-    }
 }
 
 impl RuntimeTerminalService {
@@ -286,7 +247,12 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Lists terminal sessions currently known by the host.
-    pub fn listTerminalSessions(&self) -> Result<Vec<RuntimeTerminalSessionInfo>, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn listTerminalSessions(
+        &self,
+        targetNodeId: Option<String>,
+    ) -> Result<Vec<RuntimeTerminalSessionInfo>, String> {
+        let _ = targetNodeId;
         publish_terminal_sessions(self.terminalHost.as_ref())
     }
 
@@ -301,7 +267,9 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Returns the host-declared terminal type for manual PTY creation.
-    pub fn defaultTerminalType(&self) -> Result<String, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn defaultTerminalType(&self, targetNodeId: Option<String>) -> Result<String, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .terminalInfo()
             .map(|info| info.terminalType)
@@ -310,7 +278,12 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Returns every terminal type that the active host exposes to users.
-    pub fn terminalInfo(&self) -> Result<RuntimeTerminalInfo, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn terminalInfo(
+        &self,
+        targetNodeId: Option<String>,
+    ) -> Result<RuntimeTerminalInfo, String> {
+        let _ = targetNodeId;
         let info = self
             .terminalHost
             .terminalInfo()
@@ -384,6 +357,44 @@ impl RuntimeTerminalService {
             .map_err(|error| error.message)
     }
 
+    /// Runs filesystem scans and deletion outside the proxy and UI request locks.
+    fn distributionStorageTask<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        operation: impl FnOnce(Arc<dyn TerminalHost>) -> operit_host_api::HostResult<T> + Send + 'static,
+    ) -> impl Future<Output = Result<T, String>> + 'static {
+        let host = self.terminalHost.clone();
+        let scheduler = self.context.hostRuntimeTaskSchedulerHost.clone();
+        async move {
+            let scheduler = scheduler.ok_or("Terminal storage requires a host task scheduler")?;
+            let (send, receive) = tokio::sync::oneshot::channel();
+            scheduler.scheduleHostRuntimeTask(name, Box::new(move || {
+                let _ = send.send(operation(host).map_err(|error| error.message));
+            })).map_err(|error| error.message)?;
+            receive.await.map_err(|_| "Terminal storage worker stopped".to_string())?
+        }
+    }
+
+    /// Lists installed and orphaned Linux filesystems with retained download byte counts.
+    pub fn terminalDistributionStorage(&self) -> impl Future<Output = Result<Option<TerminalDistributionStorage>, String>> + 'static {
+        self.distributionStorageTask("terminal-distribution-storage", |host| host.terminalDistributionStorage())
+    }
+
+    /// Removes a selected managed instance after host-owned reference and session checks.
+    pub fn removeTerminalDistribution(&self, instanceId: String) -> impl Future<Output = Result<(), String>> + 'static {
+        self.distributionStorageTask("remove-terminal-distribution", move |host| host.removeTerminalDistribution(&instanceId))
+    }
+
+    /// Clears resumable archive bytes without removing installed systems.
+    pub fn clearTerminalDistributionCache(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        self.distributionStorageTask("clear-terminal-distribution-cache", |host| host.clearTerminalDistributionCache())
+    }
+
+    /// Opens the Core device's file manager at the exact managed instance.
+    pub fn openTerminalDistributionDirectory(&self, instanceId: String) -> impl Future<Output = Result<(), String>> + 'static {
+        self.distributionStorageTask("open-terminal-distribution-directory", move |host| host.openTerminalDistributionDirectory(&instanceId))
+    }
+
     /// Starts a cancellable installation on the host pool and immediately returns its progress handle.
     pub fn startTerminalDistributionInstall(
         &self,
@@ -449,7 +460,10 @@ impl RuntimeTerminalService {
             let mut jobs = terminal_install_jobs()
                 .lock()
                 .expect("Terminal installation registry is poisoned");
-            if let Some(job) = jobs.iter_mut().find(|job| job.snapshot.installId == progressId) {
+            if let Some(job) = jobs
+                .iter_mut()
+                .find(|job| job.snapshot.installId == progressId)
+            {
                 job.snapshot.state = value.state;
                 job.snapshot.downloadedBytes = value.downloadedBytes;
                 job.snapshot.totalBytes = value.totalBytes;
@@ -470,7 +484,10 @@ impl RuntimeTerminalService {
                 let mut jobs = terminal_install_jobs()
                     .lock()
                     .expect("Terminal installation registry is poisoned");
-                if let Some(job) = jobs.iter_mut().find(|job| job.snapshot.installId == workerId) {
+                if let Some(job) = jobs
+                    .iter_mut()
+                    .find(|job| job.snapshot.installId == workerId)
+                {
                     match result {
                         Ok(profile) => {
                             job.snapshot.state = "completed".into();
@@ -530,6 +547,7 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Starts a PTY on the host's blocking pool without holding the Core proxy lock.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
     pub fn startTerminalPty(
         &self,
         sessionName: String,
@@ -538,7 +556,9 @@ impl RuntimeTerminalService {
         workingDir: String,
         rows: i32,
         cols: i32,
+        targetNodeId: Option<String>,
     ) -> impl Future<Output = Result<String, String>> + 'static {
+        let _ = targetNodeId;
         let service = Self {
             terminalHost: self.terminalHost.clone(),
             context: self.context.clone(),
@@ -565,7 +585,7 @@ impl RuntimeTerminalService {
                             cols,
                         );
                         if let Err(Ok(session_id)) = send.send(result) {
-                            let _ = service.closeTerminalPty(session_id);
+                            let _ = service.closeTerminalPty(session_id, None);
                         }
                     }),
                 )
@@ -627,25 +647,43 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Returns the shared output stream for a PTY session.
-    pub fn terminalPtyOutput(&self, sessionId: String) -> RuntimeTerminalPtyOutputStream {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute", stream)]
+    pub fn terminalPtyOutput(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> RuntimeTerminalPtyOutputStream {
+        let _ = targetNodeId;
         RuntimeTerminalPtyOutputStream::new(self.ensureTerminalPtyOutputStream(sessionId))
     }
 
     #[allow(non_snake_case)]
-    /// Writes base64-encoded bytes to a PTY session.
-    pub fn writeTerminalPty(&self, sessionId: String, dataBase64: String) -> Result<i32, String> {
-        let data = STANDARD
-            .decode(dataBase64.as_bytes())
-            .map_err(|error| error.to_string())?;
+    /// Writes binary bytes directly to a PTY session.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn writeTerminalPty(
+        &self,
+        sessionId: String,
+        data: Vec<u8>,
+        targetNodeId: Option<String>,
+    ) -> Result<i32, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .writePtySession(&sessionId, &data)
-            .map(|count| count as i32)
+            .map(|written| written as i32)
             .map_err(|error| error.message)
     }
 
     #[allow(non_snake_case)]
     /// Resizes a PTY session.
-    pub fn resizeTerminalPty(&self, sessionId: String, rows: i32, cols: i32) -> Result<(), String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn resizeTerminalPty(
+        &self,
+        sessionId: String,
+        rows: i32,
+        cols: i32,
+        targetNodeId: Option<String>,
+    ) -> Result<(), String> {
+        let _ = targetNodeId;
         self.terminalHost
             .resizePtySession(&sessionId, rows as u16, cols as u16)
             .map_err(|error| error.message)
@@ -653,7 +691,13 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Polls the exit code for a PTY session.
-    pub fn pollTerminalPtyExit(&self, sessionId: String) -> Result<Option<i32>, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn pollTerminalPtyExit(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> Result<Option<i32>, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .pollPtyExitCode(&sessionId)
             .map_err(|error| error.message)
@@ -661,18 +705,31 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Closes a PTY session and removes its output stream.
-    pub fn closeTerminalPty(&self, sessionId: String) -> Result<(), String> {
-        close_terminal_pty_output_stream(&sessionId);
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn closeTerminalPty(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> Result<(), String> {
+        let _ = targetNodeId;
         self.terminalHost
             .closePtySession(&sessionId)
             .map_err(|error| error.message)?;
+        close_terminal_pty_output_stream(&sessionId);
         publish_terminal_sessions(self.terminalHost.as_ref())?;
         Ok(())
     }
 
     #[allow(non_snake_case)]
     /// Sends text input to a terminal session.
-    pub fn inputTerminalSession(&self, sessionId: String, input: String) -> Result<i32, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn inputTerminalSession(
+        &self,
+        sessionId: String,
+        input: String,
+        targetNodeId: Option<String>,
+    ) -> Result<i32, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .inputInSession(&sessionId, Some(&input), None)
             .map(|output| output.acceptedChars as i32)
@@ -681,10 +738,13 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Reads the current screen contents for a terminal session.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
     pub fn getTerminalSessionScreen(
         &self,
         sessionId: String,
+        targetNodeId: Option<String>,
     ) -> Result<RuntimeTerminalScreen, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .getSessionScreen(&sessionId)
             .map_err(|error| error.message)
@@ -701,7 +761,10 @@ impl RuntimeTerminalService {
     }
 
     #[allow(non_snake_case)]
-    fn ensureTerminalPtyOutputStream(&self, sessionId: String) -> MutableSharedStreamImpl<String> {
+    fn ensureTerminalPtyOutputStream(
+        &self,
+        sessionId: String,
+    ) -> MutableSharedStreamImpl<CoreBuffer> {
         let mut streams = terminal_pty_output_streams()
             .lock()
             .expect("terminal pty output streams mutex poisoned");
@@ -730,7 +793,7 @@ impl RuntimeTerminalService {
     }
 }
 
-/// Resolves host-owned directories after the selected terminal has dispatched its namespace.
+/// Prepares conversation outputs on the executing device before resolving its native directory.
 fn resolve_terminal_working_dir(
     context: &HostManager,
     terminalHost: &dyn TerminalHost,
@@ -738,155 +801,39 @@ fn resolve_terminal_working_dir(
 ) -> Result<String, String> {
     let filesystem = terminal_vfs(context)?;
     let path = filesystem.resolveResourcePath(None, workingDir.trim())?;
+    if path.rsplit_once('/').is_some_and(|(parent, name)| {
+        parent == "/operitapp/outputs" && !name.is_empty()
+    }) {
+        let storage = context.runtimeStorageHost.clone()
+            .ok_or("RuntimeStorageHost is required for terminal output directories")?;
+        operit_store::ChatOutputStore::ChatOutputStore::new(storage).prepareDirectory(&path)?;
+    }
     filesystem.terminalDirectory(terminalHost, &path)
+}
+
+#[cfg(test)]
+mod binary_output_tests {
+    use super::*;
+
+    /// Verifies the actual stream item serializes as binary rather than an integer array.
+    #[test]
+    fn pty_stream_replay_keeps_shared_binary_ownership() {
+        let bytes = operit_link::CoreBytes::from(vec![0, 255, 195, 169, 27]);
+        let stream = MutableSharedStreamImpl::new(2);
+        stream.emit(CoreBuffer::from(bytes.clone()));
+        let replay = stream.replay_cache();
+        let value = operit_link::toCoreValue(replay[0].clone()).unwrap();
+        match value {
+            operit_link::CoreValue::Bytes(decoded) => {
+                assert_eq!(decoded.as_ref(), bytes.as_ref());
+                assert_eq!(decoded.as_ptr(), bytes.as_ptr());
+            }
+            _ => panic!("PTY output must use the binary Core Link representation"),
+        }
+    }
 }
 
 /// Builds the host VFS used only for directories owned by the current runtime.
 fn terminal_vfs(context: &HostManager) -> Result<VisualFileSystem, String> {
     context.vfs()
-}
-
-#[cfg(test)]
-mod idle_poll_tests {
-    use super::*;
-    use operit_host_api::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TestTerminal {
-        reads: AtomicUsize,
-        exited: bool,
-    }
-    #[allow(unused_variables)]
-    impl TerminalHost for TestTerminal {
-        /// Resolves host directories without changing this stream-test host's capabilities.
-        fn resolveWorkingDirectory(
-            &self,
-            _: &str,
-            _: &str,
-            workingDir: &str,
-            resolveHostDirectory: &dyn Fn(&str) -> HostResult<String>,
-        ) -> HostResult<String> {
-            resolveHostDirectory(workingDir)
-        }
-        fn terminalInfo(&self) -> HostResult<TerminalInfo> {
-            unimplemented!()
-        }
-        fn startPtySession(
-            &self,
-            sessionName: &str,
-            terminal: &str,
-            terminalType: &str,
-            workingDir: &str,
-            rows: u16,
-            cols: u16,
-        ) -> HostResult<String> {
-            unimplemented!()
-        }
-        fn readPtySession(&self, sessionId: &str) -> HostResult<Vec<u8>> {
-            let read = self.reads.fetch_add(1, Ordering::SeqCst);
-            Ok(if self.exited {
-                if read == 0 {
-                    b"before".to_vec()
-                } else {
-                    b"tail".to_vec()
-                }
-            } else {
-                Vec::new()
-            })
-        }
-        fn writePtySession(&self, sessionId: &str, data: &[u8]) -> HostResult<usize> {
-            unimplemented!()
-        }
-        fn resizePtySession(&self, sessionId: &str, rows: u16, cols: u16) -> HostResult<()> {
-            unimplemented!()
-        }
-        fn pollPtyExitCode(&self, sessionId: &str) -> HostResult<Option<i32>> {
-            Ok(if self.exited { Some(0) } else { None })
-        }
-        fn closePtySession(&self, sessionId: &str) -> HostResult<()> {
-            unimplemented!()
-        }
-        fn listSessions(&self) -> HostResult<Vec<TerminalSessionListEntry>> {
-            Ok(Vec::new())
-        }
-        fn createOrGetSession(&self, sessionName: &str) -> HostResult<TerminalSessionInfo> {
-            unimplemented!()
-        }
-        /// Rejects typed session creation in this output-stream-only test host.
-        fn createOrGetTypedSession(&self, _: &str, _: &str) -> HostResult<TerminalSessionInfo> {
-            unimplemented!()
-        }
-        fn executeInSession(
-            &self,
-            sessionId: &str,
-            command: &str,
-            timeoutMs: u64,
-        ) -> HostResult<TerminalCommandOutput> {
-            unimplemented!()
-        }
-        fn executeHiddenCommand(
-            &self,
-            command: &str,
-            executorKey: &str,
-            timeoutMs: u64,
-        ) -> HostResult<HiddenTerminalCommandOutput> {
-            unimplemented!()
-        }
-        fn inputInSession(
-            &self,
-            sessionId: &str,
-            input: Option<&str>,
-            control: Option<&str>,
-        ) -> HostResult<TerminalInputOutput> {
-            unimplemented!()
-        }
-        fn closeSession(&self, sessionId: &str) -> HostResult<TerminalCloseOutput> {
-            unimplemented!()
-        }
-        fn getSessionScreen(&self, sessionId: &str) -> HostResult<TerminalScreenOutput> {
-            unimplemented!()
-        }
-    }
-
-    fn register(id: &str) -> MutableSharedStreamImpl<String> {
-        let stream = MutableSharedStreamImpl::new(8);
-        terminal_pty_output_streams().lock().unwrap().insert(
-            id.to_owned(),
-            TerminalPtyOutputEntry {
-                stream: stream.clone(),
-            },
-        );
-        stream
-    }
-
-    #[test]
-    fn closed_reader_stops_without_touching_host() {
-        let id = "idle-poll-test-close";
-        let stream = register(id);
-        let host = TestTerminal {
-            reads: AtomicUsize::new(0),
-            exited: false,
-        };
-        assert!(poll_terminal_pty_output(&host, id, &stream));
-        close_terminal_pty_output_stream(id);
-        assert!(!poll_terminal_pty_output(&host, id, &stream));
-        assert_eq!(host.reads.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn exit_drains_final_bytes_before_closing() {
-        let id = "idle-poll-test-exit";
-        let stream = register(id);
-        let host = TestTerminal {
-            reads: AtomicUsize::new(0),
-            exited: true,
-        };
-        assert!(!poll_terminal_pty_output(&host, id, &stream));
-        assert_eq!(
-            stream.replay_cache(),
-            vec![STANDARD.encode(b"before"), STANDARD.encode(b"tail")]
-        );
-        assert!(!poll_terminal_pty_output(&host, id, &stream));
-        assert_eq!(host.reads.load(Ordering::SeqCst), 2);
-    }
 }

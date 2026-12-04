@@ -41,6 +41,11 @@ CLI 身份与 Flutter 身份各有自己的 CoreNode 配置；命令作用于当
 存储迁移、备份恢复、用量、空间成员、角色、权限、配对、监听和网络策略入口继续使用。
 `model function-reset` 表示重置到默认绑定，`function-follow-chat` 才表示跟随聊天模型。
 
+`model show`、`model params`、`model context-show` 和 `model summary-show` 不传模型参数时，
+读取当前全局 `CHAT` 模型绑定，与 `model use` 设置的模型一致，每次查询都会重新读取。
+查询指定模型时须同时传入 `<provider-id> <model-id>`；只传一个 ID 或传入多余参数会返回用法错误。
+全局绑定指向不存在的供应商或模型时，查询直接返回对应错误。
+
 ## AI 提供商与模型勾选项
 
 这些选项属于提供商下的具体模型，需要同时传入 provider ID 和 model ID；
@@ -157,7 +162,7 @@ operit2 cli terminal cancel <install-id>
 下载能完成。使用常驻 Core 时，可从另一个命令查询或取消同一个任务。发行版 ID 使用
 目录中的实际值。每次安装创建独立实例，只有 Alpine 随软件内置。
 
-会话跨命令使用时，先启动常驻 Core（`operit2 daemon start`）：
+会话跨命令使用时，先启动常驻 Core（`operit2 gateway start`）：
 
 ```sh
 operit2 cli terminal open "开发终端" /operitapp/workspaces/demo wsl-ubuntu

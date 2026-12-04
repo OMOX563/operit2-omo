@@ -131,7 +131,7 @@ void main() {
           3: [_entry('last page', days: 3)],
         };
       final entries = await loadMarketPeriodEntries(
-        GeneratedCoreProxyClients(bridge).providersMarketStatsApiService,
+        GeneratedCoreProxyClients(bridge).application.marketStatsApiService(),
         filters: const MarketFilters(
           sort: MarketSortOption.likes,
           timeRange: MarketTimeRange.month,
@@ -436,7 +436,7 @@ class _FilterBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected market method ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override

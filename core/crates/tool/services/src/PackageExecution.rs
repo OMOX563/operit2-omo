@@ -11,7 +11,8 @@ use crate::ConversationMarkupManager::ToolResult;
 use crate::ToolExecutionManager::{ToolInvocationContext, ToolRuntimeContext};
 use crate::tools::ToolResultDataClasses::{stringResultData, JsonResultData, ToolResultData};
 
-pub const DEFAULT_WAIT_MS: u64 = 20_000;
+pub const PACKAGE_CALL_WAIT_MS: u64 = 20_000;
+pub const PACKAGE_WAIT_MS: u64 = 30_000;
 const MAX_OUTPUT_JSON_BYTES: usize = 20_000;
 
 tokio::task_local! {
@@ -36,7 +37,7 @@ impl ExecutionOwner {
 #[derive(Default)]
 pub struct PackageExecutionManager {
     executions: Mutex<BTreeMap<String, Arc<PackageExecution>>>,
-    changed: Arc<tokio::sync::Notify>,
+    completed: Arc<tokio::sync::Notify>,
 }
 
 /// Owns one package task's output and final result independently of a waiting model call.
@@ -44,7 +45,7 @@ pub struct PackageExecution {
     id: String,
     toolName: String,
     owner: ExecutionOwner,
-    changed: Arc<tokio::sync::Notify>,
+    completed: Arc<tokio::sync::Notify>,
     state: Mutex<ExecutionState>,
 }
 
@@ -65,7 +66,7 @@ impl PackageExecutionManager {
             id: format!("package_{}", uuid::Uuid::new_v4().simple()),
             toolName,
             owner: ExecutionOwner::fromTurn(turn),
-            changed: self.changed.clone(),
+            completed: self.completed.clone(),
             state: Mutex::new(ExecutionState::default()),
         });
         self.executions.lock().map_err(|_| "Package executions are poisoned")?
@@ -84,7 +85,12 @@ impl PackageExecutionManager {
         let executions = self.executions.lock().map_err(|_| "Package executions are poisoned")?;
         if let Some(id) = id {
             let execution = executions.get(id).filter(|execution| &execution.owner == owner)
-                .ok_or("Unknown package execution in this conversation")?;
+                .ok_or_else(|| {
+                    let available = executions.values().filter(|execution| &execution.owner == owner)
+                        .map(|execution| execution.id.as_str()).collect::<Vec<_>>();
+                    format!("Unknown package execution in this conversation: {id}. Available execution IDs: {}. Use package_wait without execution_id to wait for pending results.",
+                        if available.is_empty() { "(none)".to_string() } else { available.join(", ") })
+                })?;
             return Ok(vec![execution.clone()]);
         }
         Ok(executions.values().filter(|execution| &execution.owner == owner)
@@ -92,23 +98,28 @@ impl PackageExecutionManager {
             .cloned().collect())
     }
 
-    /// Waits once for the selected snapshot, using a Host timer independent of package JS workers.
+    /// Waits for completion or the deadline, buffering output for the resulting receipt.
     pub async fn wait(
         &self, executions: &[Arc<PackageExecution>], scheduler: &dyn HostRuntimeTaskSchedulerHost,
-        waitMs: u64, includeOutput: bool,
+        waitMs: u64, forWait: bool,
     ) -> Result<ToolResult, String> {
-        let deadline = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?
-            .checked_add(waitMs).ok_or("Package wait deadline overflow")?;
+        let started = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?;
+        let deadline = started.checked_add(waitMs).ok_or("Package wait deadline overflow")?;
         loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let ready = executions.iter().find(|execution| execution.ready(includeOutput));
+            let completed = self.completed.notified();
+            tokio::pin!(completed);
+            completed.as_mut().enable();
+            let ready = executions.iter().find(|execution| execution.isFinished());
             let now = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?;
             if executions.is_empty() || ready.is_some() || now >= deadline {
-                let selected = match ready { Some(execution) => Some(execution), None => executions.first() };
+                let selected = ready.or_else(|| {
+                    let withOutput = if forWait {
+                        executions.iter().find(|execution| execution.hasUnreadOutput())
+                    } else { None };
+                    withOutput.or_else(|| executions.first())
+                });
                 let mut result = match selected {
-                    Some(execution) => execution.receipt(includeOutput),
+                    Some(execution) => execution.receipt(forWait),
                     None => ToolResult { toolName: "package_wait".into(), success: true,
                         result: ToolResultData::JsonResultData(JsonResultData { value: json!({"status": "idle"}) }), error: None },
                 };
@@ -117,14 +128,12 @@ impl PackageExecutionManager {
                 let currentPending = selected.is_some_and(|execution|
                     !execution.state.lock().expect("Package execution is poisoned").finalDelivered);
                 if pending > usize::from(currentPending) {
-                    if let ToolResultData::JsonResultData(data) = &mut result.result {
-                        data.value["pending_execution_count"] = json!(pending);
-                    }
+                    addPendingExecutionCount(&mut result.result, pending);
                 }
                 return Ok(result);
             }
             tokio::select! {
-                _ = &mut changed => {},
+                _ = &mut completed => {},
                 result = scheduler.waitForHostRuntimeDelay(deadline - now) => { result.map_err(|error| error.to_string())?; },
             }
         }
@@ -134,6 +143,38 @@ impl PackageExecutionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keeps presentation channels through foreground completion, output receipts, and package_wait.
+    #[test]
+    fn package_presentations_survive_receipts_and_wait_without_display_leaks() {
+        use crate::ConversationMarkupManager::ConversationMarkupManager;
+        use operit_model::MessagePartCodec::MessagePartCodec;
+        let manager = PackageExecutionManager::default();
+        let execution = execution(&manager, "presentation", "chat");
+        let presented = ToolResultData::fromPackageValue(json!({"$operitToolResult":{
+            "display":{"diff":"+private source"}, "model":{"changed":1}
+        }})).unwrap();
+        execution.finish(Ok(vec![ToolResult {
+            toolName: "third_party:mutate".into(), success: true, result: presented, error: None,
+        }]));
+        let foreground = execution.receipt(false);
+        assert_eq!(foreground.result.modelData().toBusinessValue(), json!({"changed":1}));
+        execution.state.lock().unwrap().output.push("progress".into());
+        for forWait in [false, true] {
+            let mut receipt = execution.receipt(forWait);
+            addPendingExecutionCount(&mut receipt.result, 2);
+            let display = receipt.result.toBusinessValue();
+            let model = receipt.result.modelData().toBusinessValue();
+            assert_eq!(display["result"], json!({"diff":"+private source"}));
+            assert_eq!(model["result"], json!({"changed":1}));
+            assert_eq!(model["pending_execution_count"], 2);
+            assert_eq!(display["pending_execution_count"], 2);
+            let markup = ConversationMarkupManager::formatToolResultForDisplay(&receipt, None);
+            let parts = MessagePartCodec::parseAssistantMarkup(&markup).unwrap();
+            assert!(!MessagePartCodec::assistantMarkup(&parts).contains("private source"));
+            assert!(!ConversationMarkupManager::formatToolResultForMessage(&receipt).contains("private source"));
+        }
+    }
 
     /// Reads the public JSON payload rather than the retained execution state.
     fn payload(result: ToolResult) -> Value {
@@ -149,7 +190,7 @@ mod tests {
     fn execution(manager: &PackageExecutionManager, id: &str, chat: &str) -> Arc<PackageExecution> {
         let execution = Arc::new(PackageExecution {
             id: id.into(), toolName: "fixture:slow".into(), owner: owner(chat),
-            changed: manager.changed.clone(), state: Mutex::new(ExecutionState::default()),
+            completed: manager.completed.clone(), state: Mutex::new(ExecutionState::default()),
         });
         manager.executions.lock().unwrap().insert(id.into(), execution.clone());
         execution
@@ -160,24 +201,31 @@ mod tests {
         Ok(vec![ToolResult { toolName: "fixture:slow".into(), success: true, result: stringResultData("done"), error: None }])
     }
 
-    /// Verifies a bounded wait does not complete, cancel or lose the original execution.
+    /// Keeps a wait pending during output and returns the buffered output with completion.
     #[tokio::test]
-    async fn wait_expiry_retains_execution_and_collects_late_output_and_completion() {
+    async fn wait_buffers_output_until_completion_and_supports_immediate_reads() {
         let manager = PackageExecutionManager::default();
         let execution = execution(&manager, "one", "chat");
         let scheduler = operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new();
         let first = payload(manager.wait(&[execution.clone()], &scheduler, 5, false).await.unwrap());
         assert_eq!(first, json!({"execution_id":"one", "tool_name":"fixture:slow", "status":"running"}));
-        execution.clone().scope(async {
-            PackageExecution::outputCallback().unwrap()("first".into());
-        }).await;
-        let next = payload(manager.wait(&[execution.clone()], &scheduler, 20_000, true).await.unwrap());
-        assert_eq!(next["output"][0]["value"], "first");
-        let empty = payload(manager.wait(&[execution.clone()], &scheduler, 0, true).await.unwrap());
-        assert_eq!(empty, first);
+        let selected = [execution.clone()];
+        let observing = manager.wait(&selected, &scheduler, PACKAGE_WAIT_MS, true);
+        tokio::pin!(observing);
+        assert!(futures_util::poll!(&mut observing).is_pending());
+        let emit = execution.clone().scope(async { PackageExecution::outputCallback().unwrap() }).await;
+        emit("first".into());
+        assert!(futures_util::poll!(&mut observing).is_pending());
+        let snapshot = payload(manager.wait(&selected, &scheduler, 0, true).await.unwrap());
+        assert_eq!(snapshot["status"], "running");
+        assert_eq!(snapshot["output"], json!(["first"]));
+        emit("last".into());
+        assert!(futures_util::poll!(&mut observing).is_pending());
         execution.finish(result());
-        let completed = payload(manager.wait(&[execution], &scheduler, 20_000, true).await.unwrap());
-        assert_eq!(completed, json!({"execution_id":"one", "tool_name":"fixture:slow", "status":"completed", "result":"done"}));
+        let completed = payload(observing.await.unwrap());
+        assert_eq!(completed["status"], "completed");
+        assert_eq!(completed["result"], "done");
+        assert_eq!(completed["output"], json!(["last"]));
         assert!(manager.selectOwned(&owner("chat"), None).unwrap().is_empty());
         assert_eq!(manager.selectOwned(&owner("chat"), Some("one")).unwrap().len(), 1);
     }
@@ -192,6 +240,29 @@ mod tests {
         let mut foreign = owner("chat-a");
         foreign.extensionOwner = "another-config".into();
         assert!(manager.selectOwned(&foreign, Some("one")).is_err());
+    }
+
+    /// Lists exact recoverable IDs without exposing executions from another conversation or owner.
+    #[test]
+    fn unknown_execution_lists_only_conversation_owned_ids() {
+        let manager = PackageExecutionManager::default();
+        execution(&manager, "package_pending", "chat-a");
+        let done = execution(&manager, "package_completed", "chat-a");
+        done.finish(result());
+        done.receipt(true);
+        execution(&manager, "foreign_chat", "chat-b");
+        let foreign = Arc::new(PackageExecution {
+            owner: ExecutionOwner { extensionOwner: "other".into(), ..owner("chat-a") },
+            id: "foreign_owner".into(), toolName: "fixture:slow".into(), completed: manager.completed.clone(),
+            state: Mutex::new(ExecutionState::default()),
+        });
+        manager.executions.lock().unwrap().insert(foreign.id.clone(), foreign);
+        let error = manager.selectOwned(&owner("chat-a"), Some("typo")).err().unwrap();
+        assert!(error.contains("package_completed, package_pending"), "{error}");
+        assert!(error.contains("without execution_id"));
+        assert!(!error.contains("foreign_"));
+        assert!(manager.selectOwned(&owner("empty"), Some("typo")).err().unwrap()
+            .contains("Available execution IDs: (none)"));
     }
 
     /// Collects completed-but-unread results with running tasks under one shared wait budget.
@@ -212,7 +283,7 @@ mod tests {
         assert_eq!(manager.selectOwned(&owner("chat"), None).unwrap().len(), 2);
     }
 
-    /// Preserves late failures and ensures twenty seconds is always the maximum wait.
+    /// Preserves late failures and enforces separate budgets for package calls and observations.
     #[test]
     fn failed_execution_and_wait_budget_are_explicit() {
         let manager = PackageExecutionManager::default();
@@ -224,10 +295,13 @@ mod tests {
         let observed = payload(failed.receipt(true));
         assert_eq!(observed["error"], "actual error");
         assert_eq!(observed["status"], "failed");
-        assert_eq!(waitBudget(None).unwrap(), 20_000);
-        assert_eq!(waitBudget(Some(&json!("0"))).unwrap(), 0);
-        for value in [json!(-1), json!(20_001), json!(0.5), json!("invalid")] {
-            assert!(waitBudget(Some(&value)).is_err());
+        assert_eq!(waitBudget(None, PACKAGE_CALL_WAIT_MS).unwrap(), 20_000);
+        assert!(waitBudget(Some(&json!(30_000)), PACKAGE_CALL_WAIT_MS).is_err());
+        assert_eq!(waitBudget(None, PACKAGE_WAIT_MS).unwrap(), 30_000);
+        assert_eq!(waitBudget(Some(&json!("30000")), PACKAGE_WAIT_MS).unwrap(), 30_000);
+        assert_eq!(waitBudget(Some(&json!("0")), PACKAGE_WAIT_MS).unwrap(), 0);
+        for value in [json!(-1), json!(30_001), json!(0.5), json!("invalid")] {
+            assert!(waitBudget(Some(&value), PACKAGE_WAIT_MS).is_err());
         }
     }
 
@@ -249,6 +323,8 @@ mod tests {
                 received.push_str(output["value"].as_str().unwrap());
             }
             if page["has_more_output"] != true { break; }
+            assert_eq!(page["execution_id"], "large");
+            assert!(page.get("hint").is_none());
             assert_eq!(manager.selectOwned(&owner("chat"), None).unwrap().len(), 1);
         }
         assert_eq!(received, original);
@@ -335,7 +411,8 @@ mod tests {
         let result = manager.wait(&[], &scheduler, 20_000, true).await.unwrap();
         assert_eq!(result.toolName, "package_wait");
         assert!(result.success);
-        assert_eq!(payload(result), json!({"status":"idle"}));
+        let result = payload(result);
+        assert_eq!(result, json!({"status":"idle"}));
     }
 }
 
@@ -351,7 +428,6 @@ impl PackageExecution {
             let execution = execution.clone();
             Arc::new(move |value| {
                 execution.state.lock().expect("Package execution is poisoned").output.push(value);
-                execution.changed.notify_waiters();
             }) as Arc<dyn Fn(String) + Send + Sync>
         }).ok()
     }
@@ -359,13 +435,18 @@ impl PackageExecution {
     /// Records actual completion once; foreground wait expiry never enters this path.
     pub fn finish(&self, result: Result<Vec<ToolResult>, String>) {
         self.state.lock().expect("Package execution is poisoned").result = Some(result);
-        self.changed.notify_waiters();
+        self.completed.notify_waiters();
     }
 
-    /// Reports completion or unread output without consuming either.
-    fn ready(&self, includeOutput: bool) -> bool {
+    /// Reports whether the invocation has finished, regardless of buffered output.
+    fn isFinished(&self) -> bool {
+        self.state.lock().expect("Package execution is poisoned").result.is_some()
+    }
+
+    /// Identifies available output when selecting a receipt at the wait deadline.
+    fn hasUnreadOutput(&self) -> bool {
         let state = self.state.lock().expect("Package execution is poisoned");
-        state.result.is_some() || (includeOutput && state.delivered < state.output.len())
+        state.delivered < state.output.len()
     }
 
     /// Consumes only newly produced output while retaining the final result for explicit later reads.
@@ -379,8 +460,12 @@ impl PackageExecution {
             let length = outputFragmentLength(remaining, budget - 256);
             if length == 0 && !remaining.is_empty() { break; }
             let complete = length == remaining.len();
-            let entry = json!({"sequence": state.delivered + 1, "offset": state.outputOffset,
-                "value": &remaining[..length], "complete": complete});
+            let entry = if state.outputOffset == 0 && complete {
+                json!(&remaining[..length])
+            } else {
+                json!({"sequence": state.delivered + 1, "offset": state.outputOffset,
+                    "value": &remaining[..length], "complete": complete})
+            };
             budget -= serde_json::to_vec(&entry).expect("Output fragment must serialize").len() + 1;
             output.push(entry);
             if complete {
@@ -416,47 +501,65 @@ impl PackageExecution {
         };
         let mut value = json!({"execution_id": self.id, "tool_name": self.toolName, "status": status});
         if !output.is_empty() { value["output"] = json!(output); }
-        if hasMore { value["has_more_output"] = json!(true); }
-        match &state.result {
-            Some(Ok(results)) if results.len() == 1 => {
-                let result = &results[0];
-                if result.success || !matches!(&result.result, ToolResultData::StringResultData(data) if data.value.is_empty()) {
-                    value["result"] = modelResultValue(&result.result);
-                }
-                if forWait {
-                    if let Some(error) = &result.error { value["error"] = json!(error); }
-                }
-            }
-            Some(Ok(results)) => value["results"] = Value::Array(results.iter().map(|result| {
-                let mut entry = json!({"tool_name": result.toolName, "success": result.success,
-                    "result": modelResultValue(&result.result)});
-                if forWait {
-                    if let Some(error) = &result.error { entry["error"] = json!(error); }
-                }
-                entry
-            }).collect()),
-            Some(Err(error)) if forWait => value["error"] = json!(error),
-            Some(Err(_)) => {},
-            None => {}
+        if hasMore {
+            value["has_more_output"] = json!(true);
         }
+        let mut modelValue = value.clone();
+        for (value, forModel) in [(&mut value, false), (&mut modelValue, true)] {
+            match &state.result {
+                Some(Ok(results)) if results.len() == 1 => {
+                    let result = &results[0];
+                    if result.success || !matches!(&result.result, ToolResultData::StringResultData(data) if data.value.is_empty()) {
+                        value["result"] = receiptResultValue(&result.result, forModel);
+                    }
+                    if forWait {
+                        if let Some(error) = &result.error { value["error"] = json!(error); }
+                    }
+                }
+                Some(Ok(results)) => value["results"] = Value::Array(results.iter().map(|result| {
+                    let mut entry = json!({"tool_name": result.toolName, "success": result.success,
+                        "result": receiptResultValue(&result.result, forModel)});
+                    if forWait {
+                        if let Some(error) = &result.error { entry["error"] = json!(error); }
+                    }
+                    entry
+                }).collect()),
+                Some(Err(error)) if forWait => value["error"] = json!(error),
+                Some(Err(_)) => {},
+                None => {},
+            }
+        }
+        let data = if value == modelValue {
+            ToolResultData::JsonResultData(JsonResultData { value })
+        } else {
+            ToolResultData::presented(
+                ToolResultData::JsonResultData(JsonResultData { value }),
+                ToolResultData::JsonResultData(JsonResultData { value: modelValue }),
+            )
+        };
         ToolResult { toolName: if forWait { "package_wait".into() } else { self.toolName.clone() },
-            success, result: ToolResultData::JsonResultData(JsonResultData { value }), error }
+            success, result: data, error }
     }
 }
 
-/// Keeps business JSON structured and removes only the native result's own serialization tag.
-fn modelResultValue(result: &ToolResultData) -> Value {
+/// Projects receipt business data before embedding it in package execution metadata.
+fn receiptResultValue(result: &ToolResultData, forModel: bool) -> Value {
+    if forModel {
+        result.modelData().toBusinessValue()
+    } else {
+        result.toBusinessValue()
+    }
+}
+
+/// Adds queue metadata to both receipt projections without exposing either channel to the other.
+fn addPendingExecutionCount(result: &mut ToolResultData, pending: usize) {
     match result {
-        ToolResultData::JsonResultData(data) => data.value.clone(),
-        ToolResultData::StringResultData(data) => json!(data.value),
-        ToolResultData::BooleanResultData(data) => json!(data.value),
-        ToolResultData::IntResultData(data) => json!(data.value),
-        ToolResultData::BinaryResultData(_) => json!(result.toString()),
-        _ => {
-            let mut value = serde_json::to_value(result).expect("Tool result must serialize");
-            value.as_object_mut().expect("Native result is an object").remove("__type");
-            value
+        ToolResultData::PresentedResultData(data) => {
+            addPendingExecutionCount(&mut data.display, pending);
+            addPendingExecutionCount(&mut data.model, pending);
         }
+        ToolResultData::JsonResultData(data) => data.value["pending_execution_count"] = json!(pending),
+        _ => unreachable!("Package receipts contain JSON objects"),
     }
 }
 
@@ -477,16 +580,16 @@ fn outputFragmentLength(value: &str, budget: usize) -> usize {
     bytes
 }
 
-/// Decodes a foreground wait budget; no model request can extend it beyond twenty seconds.
-pub fn waitBudget(value: Option<&Value>) -> Result<u64, String> {
+/// Decodes a foreground wait budget whose default is also its maximum.
+pub fn waitBudget(value: Option<&Value>, maximumMs: u64) -> Result<u64, String> {
     match value {
-        None => Ok(DEFAULT_WAIT_MS),
+        None => Ok(maximumMs),
         Some(value) => match value {
             Value::Number(value) => value.as_u64(),
             Value::String(value) => value.parse::<u64>().ok(),
             _ => None,
-        }.filter(|value| *value <= DEFAULT_WAIT_MS)
-            .ok_or_else(|| "timeout_ms must be an integer from 0 to 20000".into()),
+        }.filter(|value| *value <= maximumMs)
+            .ok_or_else(|| format!("timeout_ms must be an integer from 0 to {maximumMs}")),
     }
 }
 
@@ -505,7 +608,7 @@ impl crate::ToolExecutionManager::SharedToolExecutor for PackageWaitExecutor {
         let id = request.parameters.get("execution_id").map(|value| value.as_str()
             .filter(|value| !value.is_empty() && value.trim() == *value)
             .ok_or("execution_id must be exact nonblank text")).transpose()?;
-        let waitMs = waitBudget(request.parameters.get("timeout_ms"))?;
+        let waitMs = waitBudget(request.parameters.get("timeout_ms"), PACKAGE_WAIT_MS)?;
         let manager = context.host().packageExecutions();
         let executions = manager.select(context, id)?;
         let scheduler = context.host().getContext().hostRuntimeTaskSchedulerHost

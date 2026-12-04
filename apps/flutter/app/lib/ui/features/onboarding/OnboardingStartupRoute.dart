@@ -20,6 +20,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../common/StorageDirectorySelectionError.dart';
 import '../../common/DeviceSpaceDiscoveryPanel.dart';
 import '../../common/OperitLogoMark.dart';
+import '../../common/ModelDisplayName.dart';
 import '../../common/RuntimeBootstrapScreen.dart';
 import '../../common/ChatBackupDirectoryPanel.dart';
 import '../../common/ChatBackupRestorePanel.dart';
@@ -423,7 +424,12 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
     }
     final setup = _loadSetupData();
     _coreSetupFuture = setup;
-    return setup;
+    return setup.catchError((Object error, StackTrace stackTrace) {
+      if (identical(_coreSetupFuture, setup)) {
+        _coreSetupFuture = null;
+      }
+      Error.throwWithStackTrace(error, stackTrace);
+    });
   }
 
   /// Records failures while loading setup for already configured storage.
@@ -505,9 +511,13 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   /// Initializes Core-backed setup data before permission requirements are read.
   Future<void> _loadSetupData() async {
     try {
-      final modelManager = widget.clients.preferencesModelConfigManager;
-      final entries = await modelManager.getProviderCatalogEntries();
-      await _refreshPermissionSnapshot();
+      final setupValues = await Future.wait<Object?>(<Future<Object?>>[
+        widget.clients.preferencesModelConfigManager.getProviderCatalogEntries(),
+        _refreshPermissionSnapshot().then<Object?>((_) => null),
+      ]);
+      final entries = (setupValues.first as List<core_proxy.ProviderCatalogEntry>)
+          .where((entry) => entry.pluginPackageName == null)
+          .toList(growable: false);
       if (!mounted) {
         return;
       }
@@ -919,6 +929,9 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
           providerType: core_proxy.ApiProviderType.fromJson(
             catalog.providerTypeId,
           ),
+          authMethodId: catalog.authMethods.isEmpty
+              ? null
+              : catalog.authMethods.first.id,
           endpoint: _endpointController.text.trim(),
           apiKey: _apiKeyController.text.trim(),
           useMultipleApiKeys: provider.useMultipleApiKeys,
@@ -931,9 +944,8 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
           models: provider.models,
         ),
       );
-      final models = await modelManager.getAvailableProviderModels(
-        providerId: providerId,
-      );
+      final models = await widget.clients.application
+          .getAvailableProviderModels(providerId: providerId);
       if (!mounted) {
         return;
       }
@@ -1099,14 +1111,13 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       stagedSession = session;
       if (mounted) {
         setState(() {
-          _operit1ImportProgress =
-              core_proxy.Operit1SnapshotImportProgress(
-                stage: 'inspect',
-                title: l10n.onboardingInspectSnapshot,
-                detail: l10n.onboardingInspectSnapshotHelp,
-                progress: 0,
-                active: true,
-              );
+          _operit1ImportProgress = core_proxy.Operit1SnapshotImportProgress(
+            stage: 'inspect',
+            title: l10n.onboardingInspectSnapshot,
+            detail: l10n.onboardingInspectSnapshotHelp,
+            progress: 0,
+            active: true,
+          );
         });
       }
       ClientLogger.v(
@@ -1244,6 +1255,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   }
 
   Future<void> _requestPermission(String requirementId) async {
+    if (_requestingPermission) return;
     setState(() {
       _requestingPermission = true;
       _setupError = null;
@@ -1537,10 +1549,14 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       if (_readingOperit1Snapshot) {
         return l10n.onboardingReading;
       }
-      return _importingOperit1Snapshot ? l10n.onboardingImporting : l10n.onboardingContinue;
+      return _importingOperit1Snapshot
+          ? l10n.onboardingImporting
+          : l10n.onboardingContinue;
     }
     if (_isDeviceSpacePage) {
-      return _deviceSpaceDiscoveryBusy ? l10n.onboardingWorking : l10n.onboardingDone;
+      return _deviceSpaceDiscoveryBusy
+          ? l10n.onboardingWorking
+          : l10n.onboardingDone;
     }
     if (_isPermissionPage) {
       return l10n.onboardingContinue;
@@ -2719,8 +2735,7 @@ class OnboardingSnapshotImportPage extends StatelessWidget {
                 icon: Icons.move_to_inbox_rounded,
                 eyebrow: l10n.onboardingImportSetup,
                 title: l10n.settingsDataImportOperit1Snapshot,
-                description:
-                    l10n.onboardingImportSnapshotHelp,
+                description: l10n.onboardingImportSnapshotHelp,
               ),
               const SizedBox(height: 22),
               Align(
@@ -2826,7 +2841,9 @@ class OnboardingSnapshotImportPage extends StatelessWidget {
                 ],
                 const SizedBox(height: 14),
                 Text(
-                  importing ? l10n.onboardingImportInProgress : l10n.onboardingImportContinueHelp,
+                  importing
+                      ? l10n.onboardingImportInProgress
+                      : l10n.onboardingImportContinueHelp,
                   style: textTheme.bodyMedium?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                     height: 1.36,
@@ -3282,7 +3299,9 @@ class _AiSetupModelPage extends StatelessWidget {
                                       )
                                     : const Icon(Icons.sync_rounded, size: 18),
                                 label: Text(
-                                  loadingModels ? l10n.onboardingFetchingModels : l10n.onboardingFetchModels,
+                                  loadingModels
+                                      ? l10n.onboardingFetchingModels
+                                      : l10n.onboardingFetchModels,
                                 ),
                               ),
                             ),
@@ -3400,8 +3419,8 @@ class _OnboardingAvailableModelPickerState
                                     core_proxy
                                         .AvailableProviderModelSource
                                         .catalog
-                            ? '${model.modelId} (${l10n.settingsModelAvailableSourceHistory})'
-                            : model.modelId,
+                            ? '${modelDisplayName(model.modelId, listedName: model.listed?.name)} (${l10n.settingsModelAvailableSourceHistory})'
+                            : modelDisplayName(model.modelId, listedName: model.listed?.name),
                       ),
                     ),
                   )
@@ -3535,7 +3554,12 @@ class _PermissionTile extends StatelessWidget {
         ),
         subtitle: Text(requirement.description),
         trailing: TextButton(
-          onPressed: granted || requesting || !canRequest ? null : onTap,
+          onPressed:
+              requesting ||
+                  !canRequest ||
+                  (granted && requirement.action != 'OpenSystemSettings')
+              ? null
+              : onTap,
           child: Text(_requirementButtonLabel(requirement, l10n)),
         ),
       ),
@@ -3643,12 +3667,16 @@ class _OnboardingPermissionBridge {
   }
 }
 
+/// Shows authorization status without disabling access to permission settings.
 String _requirementButtonLabel(
   _OnboardingRequirement requirement,
   AppLocalizations l10n,
 ) {
   if (requirement.status == 'Satisfied') {
     return l10n.onboardingPermissionGranted;
+  }
+  if (requirement.action == 'OpenSystemSettings') {
+    return l10n.settingsToolsOpenSettings;
   }
   if (requirement.action == 'HostManaged') {
     return l10n.onboardingGrantPermission;

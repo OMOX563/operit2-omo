@@ -95,7 +95,9 @@ class OwnerSystemCapabilityChannel(
 
     private var cachedMediaProjectionCaptureManager: MediaProjectionCaptureManager? = null
     private val uiServer = AndroidUiServer(activity.applicationContext)
-    private val uiAutomation = AndroidUiAutomation(activity.applicationContext, uiServer) {
+    private val uiAutomation = AndroidUiAutomation(activity.applicationContext, uiServer, {
+        checkNotNull(ensureMediaProjectionCaptureManager()) { "Grant screen recording permission before opening remote video" }
+    }) {
         val file = File(captureScreenshotToFile())
         try { file.readBytes() } finally { file.delete() }
     }
@@ -203,6 +205,7 @@ class OwnerSystemCapabilityChannel(
             "ownerSystemLanguageCode" -> ownerSystemLanguageCode(result)
             "ownerSystemRecognizeText" -> ownerSystemRecognizeText(call, result)
             "ownerSystemOperation" -> ownerSystemOperation(call, result)
+            "ownerSystemVideoRead" -> ownerSystemVideoRead(call, result)
             "ownerFileOpen" -> ownerFilePresentation(call, result, "openFile")
             "ownerFileShare" -> ownerFilePresentation(call, result, "shareFile")
             "ownerLocalInference" -> ownerLocalInference(call, result)
@@ -361,6 +364,28 @@ class OwnerSystemCapabilityChannel(
         }
     }
 
+    /** Reads binary video off the UI thread without holding the ordered control worker. */
+    private fun ownerSystemVideoRead(call: MethodCall, result: MethodChannel.Result) {
+        val sessionId = (call.arguments as? Map<*, *>)?.get("sessionId") as? String
+        if (sessionId == null) {
+            result.error("INVALID_ARGS", "ownerSystemVideoRead requires sessionId", null)
+            return
+        }
+        try {
+            HostTaskScheduler.executeServices(arrayOf(Runnable {
+                try {
+                    val bytes = uiAutomation.nextVideo(sessionId)
+                    activity.runOnUiThread { result.success(bytes) }
+                } catch (error: Throwable) {
+                    Log.e(TAG, "Android binary video read failed", error)
+                    activity.runOnUiThread { result.error("OWNER_VIDEO_READ_ERROR", error.toString(), null) }
+                }
+            }))
+        } catch (error: Throwable) {
+            result.error("OWNER_VIDEO_READ_ERROR", error.toString(), null)
+        }
+    }
+
     /** Dispatches owner system operations on the runtime worker. */
     private fun ownerSystemOperation(call: MethodCall, result: MethodChannel.Result) {
         val payload = call.arguments as? Map<*, *>
@@ -368,7 +393,7 @@ class OwnerSystemCapabilityChannel(
             result.error("INVALID_ARGS", "ownerSystemOperation expects a map", null)
             return
         }
-        runtimeHost.runBackground {
+        val work = Runnable {
             try {
                 val operation =
                     payload["operation"] as? String
@@ -405,10 +430,19 @@ class OwnerSystemCapabilityChannel(
                     }
                 activity.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
+                val operation = payload["operation"]
+                Log.e(TAG, "Android system operation failed: $operation", error)
+                val causes = generateSequence(error) { it.cause }
+                    .joinToString("\nCaused by: ") { it.toString() }
                 activity.runOnUiThread {
-                    result.error("OWNER_SYSTEM_OPERATION_ERROR", error.message, null)
+                    result.error("OWNER_SYSTEM_OPERATION_ERROR", "$operation failed: $causes", null)
                 }
             }
+        }
+        try {
+            runtimeHost.runBackground { work.run() }
+        } catch (error: Throwable) {
+            result.error("OWNER_SYSTEM_OPERATION_ERROR", error.message, null)
         }
     }
 
@@ -2558,7 +2592,9 @@ class OwnerSystemCapabilityChannel(
                     } catch (_: Exception) {
                     }
                     cachedMediaProjection = projection
-                    MediaProjectionCaptureManager(activity.applicationContext, projection).also {
+                    MediaProjectionCaptureManager(activity.applicationContext, projection) {
+                        if (MediaProjectionHolder.mediaProjection === projection) MediaProjectionHolder.clear(activity.applicationContext)
+                    }.also {
                         cachedMediaProjectionCaptureManager = it
                     }
                 } else {

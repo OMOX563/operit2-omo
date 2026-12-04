@@ -1,4 +1,5 @@
 #include "operit_runtime_channel.h"
+#include "operit_app_identity.h"
 
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
@@ -15,6 +16,7 @@
 #include <cstdlib>
 #include <cwchar>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -27,12 +29,14 @@
 #include <vector>
 
 #include "engine_channel_lifetime.h"
+#include "administrator_restart.h"
 
 namespace {
 
 using BridgeHandle = void*;
-using BridgeCreate = BridgeHandle (*)();
 using BridgeCreateWithStorageRoots = BridgeHandle (*)(const char*, const char*);
+using BridgeSwitchIdentity = char* (*)(BridgeHandle, const char*, const char*);
+using BridgeGatewayStop = char* (*)(BridgeHandle);
 using BridgeCreateError = char* (*)();
 using BridgeDestroy = void (*)(BridgeHandle);
 using BridgeFreeString = void (*)(char*);
@@ -181,8 +185,8 @@ bool ParseNotificationActivationUri(const std::string& uri,
   if (activation == nullptr) {
     return false;
   }
-  constexpr char kOpenApplicationUri[] = "operit2://notification/open-app";
-  constexpr char kOpenChatPrefix[] = "operit2://notification/open-chat?";
+  constexpr char kOpenApplicationUri[] = OPERIT_URI_SCHEME "://notification/open-app";
+  constexpr char kOpenChatPrefix[] = OPERIT_URI_SCHEME "://notification/open-chat?";
   if (uri == kOpenApplicationUri) {
     (*activation)[flutter::EncodableValue("type")] =
         flutter::EncodableValue("open_application");
@@ -334,7 +338,7 @@ bool ResolveWindowsDefaultStorageRoots(std::string* runtime_root,
   }
   app_data.resize(written);
   const std::filesystem::path base =
-      std::filesystem::path(app_data) / L"Operit2";
+      std::filesystem::path(app_data) / OPERIT_WIDEN(OPERIT_APP_NAME);
   *runtime_root = PathToUtf8(base / L"runtime");
   *workspace_root = PathToUtf8(base / L"workspaces");
   return true;
@@ -678,8 +682,6 @@ class OperitRuntimeLibrary {
         AssignError(error, "operit_flutter_bridge.dll was not found");
         return false;
       }
-      create_ = reinterpret_cast<BridgeCreate>(
-          GetProcAddress(library_, "operit_flutter_bridge_create"));
       create_with_storage_roots_ =
           reinterpret_cast<BridgeCreateWithStorageRoots>(
               GetProcAddress(
@@ -692,7 +694,7 @@ class OperitRuntimeLibrary {
       free_string_ = reinterpret_cast<BridgeFreeString>(
           GetProcAddress(library_, "operit_flutter_bridge_free_string"));
 
-      if (create_ == nullptr || create_with_storage_roots_ == nullptr ||
+      if (create_with_storage_roots_ == nullptr ||
           destroy_ == nullptr ||
           free_string_ == nullptr) {
         AssignError(error, "operit flutter bridge exports are incomplete");
@@ -725,7 +727,36 @@ class OperitRuntimeLibrary {
     return TakeBridgeString(connect(handle_), response, error);
   }
 
+  /// Switches the retained Link client after the gateway admits the selected identity.
+  bool SwitchIdentity(const std::string& runtime_root,
+                      const std::string& workspace_root,
+                      std::string* response, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!EnsureReady(error)) return false;
+    const auto change = reinterpret_cast<BridgeSwitchIdentity>(
+        GetProcAddress(library_, "operit_flutter_bridge_switch_identity"));
+    if (change == nullptr) {
+      AssignError(error, "operit flutter identity switch export is missing");
+      return false;
+    }
+    return TakeBridgeString(change(handle_, runtime_root.c_str(), workspace_root.c_str()),
+                            response, error);
+  }
 
+  /// Asks the attached identity gateway to shut down through the bridge.
+  /// Plain frontend exits leave the gateway running; this is the explicit
+  /// full-stop exit. Returns the raw bridge JSON envelope for Dart to decode.
+  bool StopGateway(std::string* response, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!EnsureReady(error)) return false;
+    const auto gateway_stop = reinterpret_cast<BridgeGatewayStop>(
+        GetProcAddress(library_, "operit_flutter_bridge_gateway_stop"));
+    if (gateway_stop == nullptr) {
+      AssignError(error, "operit flutter gateway stop export is missing");
+      return false;
+    }
+    return TakeBridgeString(gateway_stop(handle_), response, error);
+  }
 
   /// Sets the runtime and workspace roots used when the runtime handle is created.
   bool SetStorageRoots(const std::string& runtime_root,
@@ -799,7 +830,6 @@ class OperitRuntimeLibrary {
   std::string configured_runtime_root_;
   std::string configured_workspace_root_;
   std::mutex mutex_;
-  BridgeCreate create_ = nullptr;
   BridgeCreateWithStorageRoots create_with_storage_roots_ = nullptr;
   BridgeCreateError create_error_ = nullptr;
   BridgeDestroy destroy_ = nullptr;
@@ -869,19 +899,6 @@ bool IntegerMapValue(
   return false;
 }
 
-bool IsCurrentProcessElevated() {
-  HANDLE token = nullptr;
-  if (::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token) == 0) {
-    return false;
-  }
-  TOKEN_ELEVATION elevation{};
-  DWORD size = 0;
-  const BOOL ok = ::GetTokenInformation(token, TokenElevation, &elevation,
-                                        sizeof(elevation), &size);
-  ::CloseHandle(token);
-  return ok != 0 && elevation.TokenIsElevated != 0;
-}
-
 /// Builds the Windows elevation permission status snapshot.
 flutter::EncodableValue WindowsOnboardingRequirementSnapshot() {
   flutter::EncodableMap snapshot;
@@ -889,7 +906,7 @@ flutter::EncodableValue WindowsOnboardingRequirementSnapshot() {
   admin[flutter::EncodableValue("id")] =
       flutter::EncodableValue("windows.admin");
   admin[flutter::EncodableValue("status")] = flutter::EncodableValue(
-      IsCurrentProcessElevated() ? "Satisfied" : "Missing");
+      IsOperitProcessElevated() ? "Satisfied" : "Missing");
   snapshot[flutter::EncodableValue("windows.admin")] =
       flutter::EncodableValue(admin);
   return flutter::EncodableValue(snapshot);
@@ -898,29 +915,14 @@ flutter::EncodableValue WindowsOnboardingRequirementSnapshot() {
 /// Starts a Windows elevation request and treats UAC cancellation as a normal result.
 void RequestWindowsAdminAuthorization(
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  wchar_t exe_path[MAX_PATH];
-  const DWORD path_length =
-      ::GetModuleFileNameW(nullptr, exe_path, static_cast<DWORD>(MAX_PATH));
-  if (path_length == 0 || path_length >= MAX_PATH) {
-    result->Error("HOST_AUTHORIZATION_ERROR",
-                  "Unable to read current executable path");
-    return;
-  }
-
-  HINSTANCE instance =
-      ::ShellExecuteW(nullptr, L"runas", exe_path, nullptr, nullptr,
-                      SW_SHOWNORMAL);
-  const INT_PTR launch_status = reinterpret_cast<INT_PTR>(instance);
-  if (launch_status == SE_ERR_ACCESSDENIED) {
+  try {
+    RequestOperitAdministratorRestart(g_operit_runtime_window,
+                                     g_operit_runtime_platform_thread_id);
     result->Success();
-    return;
+  } catch (const std::exception& error) {
+    result->Error("HOST_AUTHORIZATION_ERROR",
+                  error.what());
   }
-  if (launch_status <= 32) {
-    result->Error("HOST_AUTHORIZATION_DENIED",
-                  "Administrator launch was not approved");
-    return;
-  }
-  result->Success();
 }
 
 /// Unregisters and removes one runtime channel while its engine is alive.
@@ -1123,6 +1125,28 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           result->Success();
           return;
         }
+        if (method_call.method_name().compare("switchRuntimeIdentity") == 0) {
+          const auto* runtime = StringMapValue(method_call, "runtimeRoot");
+          const auto* workspace = StringMapValue(method_call, "workspaceRoot");
+          if (runtime == nullptr || workspace == nullptr) {
+            result->Error("INVALID_ARGS", "Identity switch requires runtimeRoot and workspaceRoot");
+            return;
+          }
+          auto library = g_operit_runtime_library;
+          RespondRuntimeStringAsync(channel_owner,
+              [library, runtime = *runtime, workspace = *workspace](std::string* response, std::string* error) {
+                return library->SwitchIdentity(runtime, workspace, response, error);
+              }, std::move(result));
+          return;
+        }
+        if (method_call.method_name().compare("stopGateway") == 0) {
+          auto library = g_operit_runtime_library;
+          RespondRuntimeStringAsync(channel_owner,
+              [library](std::string* response, std::string* error) {
+                return library->StopGateway(response, error);
+              }, std::move(result));
+          return;
+        }
         if (method_call.method_name().compare("restartApplication") == 0) {
           if (!RequestOperitApplicationExit(g_operit_runtime_platform_thread_id)) {
             result->Error("APPLICATION_TERMINATION_ERROR",
@@ -1272,7 +1296,11 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
             result->Error("INVALID_HOST", "Invalid onboarding host");
             return;
           }
-          result->Success(WindowsOnboardingRequirementSnapshot());
+          try {
+            result->Success(WindowsOnboardingRequirementSnapshot());
+          } catch (const std::exception& error) {
+            result->Error("HOST_AUTHORIZATION_ERROR", error.what());
+          }
           return;
         }
         if (method_call.method_name().compare(

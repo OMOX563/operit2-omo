@@ -22,6 +22,27 @@ export interface OkHttpConfig {
 /**
  * HTTP request representation
  */
+/**
+ * The parts of a TLS ClientHello a TLS library lets its caller choose, as the client
+ * being imitated sends them. See https://www.iana.org/assignments/tls-parameters/.
+ */
+export interface TlsProfile {
+    /** TLS cipher suites by IANA id, in the order they are offered. */
+    cipherSuites: number[];
+    /** Key exchange groups (named groups) by IANA id, in the order they are offered. */
+    groups: number[];
+    /** Signature algorithms offered for the peer's certificate, in order. */
+    signatureAlgorithms: number[];
+    /** ALPN protocol ids; HTTP/1.1 alone: ["http/1.1"]. */
+    alpn: string[];
+    /** Ask for a stapled OCSP response (the status_request extension). */
+    ocspStapling: boolean;
+    /** Ask for signed certificate timestamps (the sct extension). */
+    signedCertificateTimestamps: boolean;
+    /** Send GREASE values. */
+    grease: boolean;
+}
+
 export interface HttpRequest {
     url: string;
     method: string;
@@ -30,10 +51,12 @@ export interface HttpRequest {
     bodyType?: 'text' | 'json' | 'form' | 'multipart' | 'base64';
     formParams?: Record<string, string>;
     multipartParams?: Array<{ name: string; value: string; contentType?: string }>;
+    /** Executes an HTTP request; streaming callbacks are limited to registered provider runtimes. */
     execute(options?: OkHttpExecuteOptions): Promise<OkHttpResponse>;
 }
 
 export interface HttpStreamEvent {
+    /** Response headers are delivered before any body chunk. */
     type: 'response_started' | 'chunk';
     url: string;
     statusCode?: number;
@@ -46,6 +69,7 @@ export interface HttpStreamEvent {
 }
 
 export interface OkHttpExecuteOptions {
+    /** Receives response metadata and UTF-8 body chunks in order. Available to registered Core provider runtimes. */
     onIntermediateResult?: (event: HttpStreamEvent) => void;
 }
 
@@ -183,6 +207,7 @@ export declare class OkHttpClient {
      */
     delete(url: string, headers?: Record<string, string>): Promise<OkHttpResponse>;
 
+    /** Requires a callback and uses the provider-only streamed response transport. */
     streamExecute(request: HttpRequest, onIntermediateResult: (event: HttpStreamEvent) => void): Promise<OkHttpResponse>;
 
     /**
@@ -229,6 +254,14 @@ export declare class RequestBuilder {
      * Add a form parameter
      */
     formParam(name: string, value: string): RequestBuilder;
+
+    /**
+     * Present another program's TLS client (its ClientHello) for this request. The Host
+     * speaks HTTP/1.1 with it, and only for a package whose manifest declares
+     * network.tls_profiles.
+     * @param profile The ClientHello as the imitated client sends it: IANA ids in order.
+     */
+    tlsProfile(profile: TlsProfile): RequestBuilder;
 
     /**
      * Add a multipart form parameter

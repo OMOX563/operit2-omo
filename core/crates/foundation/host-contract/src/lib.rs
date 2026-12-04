@@ -2,19 +2,27 @@
 
 pub mod AtomicCounter;
 pub mod FileSystemResource;
+pub mod FileScan;
+pub mod BundledResourceHost;
 pub mod HostFileSystemRoots;
 pub use FileSystemResource::{FileSource, FileTarget};
 pub mod RuntimeStorageLayout;
+pub mod PortableFilePath;
 pub mod PluginStorage;
 pub mod HttpServer;
 pub mod PluginSdkIpc;
 pub mod Tcp;
+pub mod Ice;
+pub use Ice::{IceHost, IceSession};
 pub mod TerminalWorkingDirectory;
 pub mod TerminalCommand;
 pub mod TerminalText;
+pub mod TerminalPtyOutput;
+/// Awaits a PTY producer event without a timer or a blocking service worker.
+pub type TerminalPtyOutputFuture<'a> = Pin<Box<dyn Future<Output = HostResult<Option<Vec<u8>>>> + 'a>>;
 pub mod TerminalControl;
 pub mod TerminalProfiles;
-pub use TerminalProfiles::{TerminalDistribution, TerminalInstallProgress, TerminalInstallProgressCallback, TerminalProfile, TerminalProfileSettings, TerminalProfileSupport};
+pub use TerminalProfiles::{TerminalDistribution, TerminalDistributionInstance, TerminalDistributionStorage, TerminalInstallProgress, TerminalInstallProgressCallback, TerminalProfile, TerminalProfileSettings, TerminalProfileSupport};
 pub mod TimeUtils;
 pub mod JavaScriptExecutionInterrupt;
 pub use JavaScriptExecutionInterrupt::{
@@ -800,7 +808,7 @@ fn windowsOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
     vec![HostOnboardingRequirement {
         id: "windows.admin".to_string(),
         title: "管理员权限".to_string(),
-        description: "显示当前 Host 是否以管理员身份运行；提升权限必须由系统启动边界决定。"
+        description: "授予后将关闭当前应用，并以管理员身份重新启动；取消授权会保留当前应用。"
             .to_string(),
         capabilityIds: vec!["host.privilege".to_string()],
         isRequired: true,
@@ -902,7 +910,7 @@ fn androidOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         HostOnboardingRequirement {
             id: "android.accessibility".to_string(),
             title: "UI 自动化".to_string(),
-            description: "可选。点击授予以安装内置的 UI 自动化配套包，再到系统无障碍设置中启用 Operit2 Accessibility。"
+            description: "可选。Android 11 及以上可使用已授权的 Shizuku 或 Root UI server，无需启用无障碍服务。使用无障碍方式时，点击授予安装配套包并在系统设置中启用。"
                 .to_string(),
             capabilityIds: vec![],
             isRequired: false,
@@ -922,11 +930,11 @@ fn androidOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         HostOnboardingRequirement {
             id: "android.root".to_string(),
             title: "Root".to_string(),
-            description: "可选。授权后 Operit 可以使用需要 Root 的 Android 系统能力。".to_string(),
+            description: "可选。支持自定义 su 可执行文件路径，授权后 Operit 可以使用需要 Root 的 Android 系统能力。".to_string(),
             capabilityIds: vec!["host.privilege".to_string()],
             isRequired: false,
             status: HostRequirementStatus::Missing,
-            action: HostRequirementAction::HostManaged,
+            action: HostRequirementAction::OpenSystemSettings,
         },
     ]
 }
@@ -1371,6 +1379,27 @@ pub struct HttpFilePart {
     pub content: Vec<u8>,
 }
 
+/// The TLS client a request asks the Host to present in place of its own: the parts of
+/// a TLS ClientHello a TLS library lets its caller choose, as the client being imitated
+/// sends them. A Host that cannot present profiles refuses the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpTlsProfile {
+    /// TLS cipher suites by IANA id, in the order they are offered.
+    pub cipherSuites: Vec<u16>,
+    /// Key exchange groups by IANA id, in the order they are offered.
+    pub groups: Vec<u16>,
+    /// Signature algorithms offered for the peer's certificate, in order.
+    pub signatureAlgorithms: Vec<u16>,
+    /// ALPN protocol ids, in order; HTTP/1.1 only (`b"http/1.1"`).
+    pub alpn: Vec<Vec<u8>>,
+    /// Ask for a stapled OCSP response (the `status_request` extension).
+    pub ocspStapling: bool,
+    /// Ask for signed certificate timestamps (the `sct` extension).
+    pub signedCertificateTimestamps: bool,
+    /// Send GREASE values the way BoringSSL's `SSL_CTX_set_grease_enabled` does.
+    pub grease: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequestData {
     pub url: String,
@@ -1385,6 +1414,9 @@ pub struct HttpRequestData {
     pub ignoreSsl: bool,
     pub proxyHost: String,
     pub proxyPort: u16,
+    /// The TLS client to present instead of the Host's own, for a package that declares
+    /// the capability; `None` keeps the Host's own TLS stack.
+    pub tlsProfile: Option<HttpTlsProfile>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1807,6 +1839,17 @@ pub struct TerminalSessionInfo {
     pub isNewSession: bool,
 }
 
+/// Opens either an interactive shell or one command process, with its directory set before execution.
+#[derive(Clone, Debug)]
+pub struct TerminalSessionRequest {
+    pub sessionName: String,
+    pub terminal: String,
+    pub terminalType: String,
+    pub workingDir: Option<String>,
+    /// None opens an interactive shell; Some starts a fresh command whose process exit is final.
+    pub command: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalCommandOutput {
     pub command: String,
@@ -1907,9 +1950,33 @@ pub fn terminalSessionKey(terminalType: &str, name: &str) -> String {
 }
 
 pub trait TerminalHost: Send + Sync {
+    /// Starts a fresh PTY process without typing a script into an existing interactive shell.
+    fn openTerminalSession(&self, _request: &TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
+        Err(HostError::new("This terminal host does not implement process-owned sessions"))
+    }
     /// Lists archives executable by this host; an empty catalog means installation is unsupported.
     fn terminalDistributions(&self) -> HostResult<Vec<TerminalDistribution>> {
         Ok(Vec::new())
+    }
+    /// Describes installed host-owned instances, independently of saved launch profiles.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<TerminalDistributionStorage>> {
+        Ok(None)
+    }
+    /// Uninstalls a managed instance after the registry has checked references and live sessions.
+    fn removeTerminalDistribution(&self, _instanceId: &str) -> HostResult<()> {
+        Err(HostError::new("This host does not support terminal distribution removal"))
+    }
+    /// Resolves profile references using the owning host's native path semantics.
+    fn terminalDistributionProfileIds(&self, _instanceId: &str, _profiles: &[TerminalProfile]) -> HostResult<Vec<String>> {
+        Err(HostError::new("This host does not support terminal distribution references"))
+    }
+    /// Clears retained download bytes while excluding concurrent installers.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        Err(HostError::new("This host does not support terminal download cache cleanup"))
+    }
+    /// Opens one managed instance in the owning device's file manager.
+    fn openTerminalDistributionDirectory(&self, _instanceId: &str) -> HostResult<()> {
+        Err(HostError::new("This host does not expose a terminal directory file manager"))
     }
     /// Downloads and installs a new independent rootfs instance without replacing existing instances.
     fn installTerminalDistribution(
@@ -1974,6 +2041,8 @@ pub trait TerminalHost: Send + Sync {
         cols: u16,
     ) -> HostResult<String>;
     fn readPtySession(&self, sessionId: &str) -> HostResult<Vec<u8>>;
+    /// Waits for output or EOF from the backend that owns the PTY session.
+    fn nextPtySessionOutput<'a>(&'a self, sessionId: &'a str) -> TerminalPtyOutputFuture<'a>;
     fn writePtySession(&self, sessionId: &str, data: &[u8]) -> HostResult<usize>;
     fn resizePtySession(&self, sessionId: &str, rows: u16, cols: u16) -> HostResult<()>;
     fn pollPtyExitCode(&self, sessionId: &str) -> HostResult<Option<i32>>;
@@ -3510,6 +3579,7 @@ impl AppInstallTiming {
 }
 
 pub mod UiAutomation;
+pub mod UiVideoWire;
 
 /// Lossless installer transforms implemented by the platform that owns the package format.
 #[derive(Clone, Debug)]

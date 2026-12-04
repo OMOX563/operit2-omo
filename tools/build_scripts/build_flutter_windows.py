@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from app_build_options import add_app_build_options, apply_app_build_options, flutter_build_options
+
 import argparse
 import os
 import shutil
@@ -70,15 +72,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--build-number")
     parser.add_argument("--installer-path", type=Path)
     parser.add_argument("--enforce-lockfile", action="store_true")
+    add_app_build_options(parser)
     return parser.parse_args()
 
 
 # Builds the Windows Flutter app and writes its MSI installer.
 def main() -> int:
     args = parse_args()
-    prepare_plugin_assets()
+    apply_app_build_options(args)
+    prepare_plugin_assets(flutter_assets=True)
     flutter_pub_get(enforce_lockfile=args.enforce_lockfile)
     command = [flutter_command(), "build", "windows", "--release", "--no-pub"]
+    command.extend(flutter_build_options(args))
     # Fork 补丁：MSBuild 只回传 "CUSTOMBUILD : warning :" 行，真正的 cargo/CMake 错误会被吞掉，
     # 设 OPERIT_FLUTTER_VERBOSE=1 打开 flutter -v 以拿到完整子进程输出。
     if os.environ.get("OPERIT_FLUTTER_VERBOSE"):

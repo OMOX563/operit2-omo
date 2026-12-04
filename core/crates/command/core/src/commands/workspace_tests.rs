@@ -12,7 +12,6 @@ use operit_tools::runtime_support::{
     CoreNodeToolRuntime, RuntimeCoreNodeRouteState, RuntimeCoreNodeStatus,
 };
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
-use operit_util::FileUtils::FileUtils;
 use operit_vfs::VfsPath;
 use serde_json::{json, Value};
 
@@ -77,8 +76,16 @@ async fn exercise_workspaces() {
     hosts.runtimeSqliteHost = Some(storage);
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+    // Process-default registration is first-writer-wins, so this fixture claims the slot
+    // explicitly before asserting through the ambient store entries.
+    operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(
+        hosts.runtimeStorageHost.clone().unwrap(),
+    );
+    operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(
+        hosts.runtimeSqliteHost.clone().unwrap(),
+    );
     let mut app = OperitApplication::newWithContext(hosts);
-    let node_id = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::native()
+    let node_id = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .identity()
         .unwrap()
         .nodeId;
@@ -86,11 +93,7 @@ async fn exercise_workspaces() {
         .runtimeSupport()
         .bindCoreNodeToolRuntime(Arc::new(LocalNodeRoute(node_id)))
         .unwrap();
-    operit_runtime::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(
-        app.toolPkgBridgeRuntime.clone(),
-    ).unwrap();
-    operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager::getInstance(
-    )
+    operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
     .saveAppLanguage("en".into())
     .unwrap();
     RuntimePackageManager::reloadRegistry(app.packageManager())
@@ -110,9 +113,7 @@ async fn exercise_workspaces() {
         .any(|workspace| workspace["id"] == id));
     assert_eq!(listing["chatCounts"][&id], 0);
     let default_path = created["workspace"]["folders"][0]["path"].as_str().unwrap();
-    let default_directory = FileUtils::splitQualifiedVfsPath(default_path)
-        .unwrap()
-        .1
+    let default_directory = default_path
         .rsplit('/')
         .next()
         .unwrap()
@@ -140,7 +141,7 @@ async fn exercise_workspaces() {
     assert_eq!(mounted["workspace"]["folders"][0]["name"], "project");
     let address = mounted["workspace"]["folders"][0]["path"].as_str().unwrap();
     assert_eq!(
-        FileUtils::splitQualifiedVfsPath(address).unwrap().1,
+        VfsPath::splitNodePath(address).unwrap().1,
         project_vfs
     );
     let repeated = execute(
@@ -210,7 +211,7 @@ async fn exercise_workspaces() {
         2
     );
     assert_eq!(
-        FileUtils::splitQualifiedVfsPath(
+        VfsPath::splitNodePath(
             replaced["workspace"]["folders"][0]["path"]
                 .as_str()
                 .unwrap()

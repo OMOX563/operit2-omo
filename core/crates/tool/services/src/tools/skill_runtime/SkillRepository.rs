@@ -31,9 +31,13 @@ impl SkillRepository {
     #[allow(non_snake_case)]
     pub fn getInstance(context: &HostManager, runtimeSupport: Arc<dyn ToolRuntimeSupport>) -> Self {
         let filesystem = Arc::new(context.vfs().expect("Plugin installation requires VFS"));
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .expect("Skill installation requires the runtime storage host");
         Self {
             context: context.clone(),
-            skillManager: SkillManager::fromDefaultPaths(filesystem.clone()),
+            skillManager: SkillManager::fromDefaultPaths(filesystem.clone(), storageHost),
             filesystem,
             runtimeSupport,
         }
@@ -115,7 +119,7 @@ impl SkillRepository {
     /// Deletes one installed skill directory.
     #[allow(non_snake_case)]
     pub fn deleteSkill(&self, skillName: &str) -> bool {
-        self.skillManager.deleteSkill(skillName)
+        self.skillManager.deleteSkill(skillName, self.context.runtimeSqliteHost.clone().expect("Skill deletion requires runtime SQLite"))
     }
 
     /// Returns whether one skill is visible to AI package activation.
@@ -496,6 +500,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
     let url = format!("https://api.github.com/repos/{owner}/{repoName}");
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url,
             method: "GET".to_string(),
             headers: vec![
@@ -530,6 +535,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
 fn downloadArchiveBytes(url: &str) -> Result<Vec<u8>, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url: url.to_string(),
             method: "GET".to_string(),
             headers: vec![(

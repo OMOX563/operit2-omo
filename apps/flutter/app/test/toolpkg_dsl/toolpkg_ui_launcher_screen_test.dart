@@ -771,46 +771,113 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('an unrelated plugin declares MediaStage without host package rules', (tester) async {
-    final preferences = StreamController<Map<String, Object?>>();
-    addTearDown(preferences.close);
-    final languagePreferences = StreamController<Map<String, Object?>>();
-    addTearDown(languagePreferences.close);
-    final bridge = _ToolPkgDslTestBridge(
-      preferences: preferences.stream,
-      languagePreferences: languagePreferences.stream,
-      renderResult: (_) => jsonEncode({
-        'success': true,
-        'tree': _node('MediaStage', props: {'camera': false, 'imageTitle': 'Camera monitor', 'participants': [
-          {'id': 'one', 'title': 'First member'}, {'id': 'two', 'title': 'Second member'},
-        ], 'activeParticipantId': 'two'}, children: [
-          _node('Text', props: {'text': 'Plugin media controls'}),
-        ]),
-        'state': <String, Object?>{}, 'memo': <String, Object?>{},
-      }),
+  for (final absent in [false, true]) {
+    testWidgets(
+      'an unrelated plugin declares MediaStage with undefined properties=$absent',
+      (tester) async {
+        final preferences = StreamController<Map<String, Object?>>();
+        addTearDown(preferences.close);
+        final languagePreferences = StreamController<Map<String, Object?>>();
+        addTearDown(languagePreferences.close);
+        final bridge = _ToolPkgDslTestBridge(
+          preferences: preferences.stream,
+          languagePreferences: languagePreferences.stream,
+          renderResult: (_) => jsonEncode({
+            'success': true,
+            'tree': _node(
+              'MediaStage',
+              props: {
+                'fillMaxSize': true,
+                'camera': false,
+                'imageTitle': 'Camera monitor',
+                if (absent) 'imageUri': {'__composeUndefined': true},
+                'participants': [
+                  {
+                    'id': 'one',
+                    'title': 'First member',
+                    if (absent) 'imageUri': {'__composeUndefined': true},
+                  },
+                  {'id': 'two', 'title': 'Second member'},
+                ],
+                'activeParticipantId': absent
+                    ? {'__composeUndefined': true}
+                    : 'two',
+              },
+              children: [
+                _node(
+                  'Column',
+                  props: {
+                    'fillMaxWidth': true,
+                    'horizontalAlignment': 'center',
+                    'spacing': 6,
+                  },
+                  children: [
+                    _node(
+                      'ScrollArea',
+                      props: {'weight': 1, 'fillMaxWidth': true},
+                      children: [
+                        _node('Text', props: {'text': 'Plugin media controls'}),
+                      ],
+                    ),
+                    _node(
+                      'Row',
+                      props: {'fillMaxWidth': true, 'spacing': 10},
+                      children: [
+                        _node(
+                          'FilledTonalButton',
+                          props: {'weight': 1, 'text': 'Start call'},
+                        ),
+                        _node(
+                          'Button',
+                          props: {'weight': 1, 'text': 'Hang up'},
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            'state': <String, Object?>{},
+            'memo': <String, Object?>{},
+          }),
+        );
+        await tester.pumpWidget(
+          FloatingWindowApp(
+            clients: GeneratedCoreProxyClients(bridge),
+            launch: FloatingWindowLaunch(
+              options: const FloatingWindowOptions(),
+              fill: true,
+              payload: {
+                'plugin': _pluginRuntime().toJson(),
+                'route': 'main',
+                'state': <String, Object?>{},
+              },
+            ),
+          ),
+        );
+        preferences.add({'theme_mode': 'light'});
+        languagePreferences.add({});
+        await tester.pumpAndSettle();
+        expect(find.byType(MediaStage), findsOneWidget);
+        expect(find.text('First member'), findsOneWidget);
+        expect(find.text('Second member'), findsOneWidget);
+        final stage = tester.widget<MediaStage>(find.byType(MediaStage));
+        expect(stage.imageUri, isNull);
+        expect(stage.activeParticipantId, absent ? isNull : 'two');
+        expect(stage.participants.first.imageUri, isNull);
+        expect(find.text('Plugin media controls'), findsOneWidget);
+        expect(find.byIcon(Icons.videocam_off_outlined), findsNothing);
+        final render = bridge.calls.singleWhere(
+          (call) => call.methodName == 'render',
+        );
+        final state =
+            ((render.args as Map)['runtimeOptions'] as Map)['state'] as Map;
+        expect(state, isNot(contains('voiceCallNativeLayout')));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
     );
-    await tester.pumpWidget(FloatingWindowApp(
-      clients: GeneratedCoreProxyClients(bridge),
-      launch: FloatingWindowLaunch(
-        options: const FloatingWindowOptions(), fill: true,
-        payload: {'plugin': _pluginRuntime().toJson(), 'route': 'main', 'state': <String, Object?>{}},
-      ),
-    ));
-    preferences.add({'theme_mode': 'light'});
-    languagePreferences.add({});
-    await tester.pumpAndSettle();
-    expect(find.byType(MediaStage), findsOneWidget);
-    expect(find.text('First member'), findsOneWidget);
-    expect(find.text('Second member'), findsOneWidget);
-    expect(tester.widget<MediaStage>(find.byType(MediaStage)).activeParticipantId, 'two');
-    expect(find.text('Plugin media controls'), findsOneWidget);
-    expect(find.byIcon(Icons.videocam_off_outlined), findsNothing);
-    final render = bridge.calls.singleWhere((call) => call.methodName == 'render');
-    final state = ((render.args as Map)['runtimeOptions'] as Map)['state'] as Map;
-    expect(state, isNot(contains('voiceCallNativeLayout')));
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }
 
   testWidgets('voice call follows committed custom colors and dark mode', (
     tester,
@@ -3008,11 +3075,13 @@ class _RetainedSettingsScreen extends OperitScreen {
 /// Builds the route fixture with all fields required by the current runtime model.
 core_proxy.ToolPkgContainerRuntime _pluginRuntime() {
   return const core_proxy.ToolPkgContainerRuntime(
+    suspends: [],
     optionalRequires: [],
     messageStreamTransforms: [],
     messageTransformHooks: [],
     chatLifecycleHooks: [],
     toolPermissionHooks: [],
+    networkTlsProfiles: false,
     packageName: 'demo_toolpkg',
     displayName: core_proxy.LocalizedText(
       values: <String, String>{'default': 'Demo ToolPkg'},
@@ -3098,11 +3167,13 @@ core_proxy.ToolPkgContainerRuntime _pluginRuntime() {
 /// Builds the module-only fixture using the same current runtime schema.
 core_proxy.ToolPkgContainerRuntime _moduleOnlyPluginRuntime() {
   return const core_proxy.ToolPkgContainerRuntime(
+    suspends: [],
     optionalRequires: [],
     messageStreamTransforms: [],
     messageTransformHooks: [],
     chatLifecycleHooks: [],
     toolPermissionHooks: [],
+    networkTlsProfiles: false,
     packageName: 'module_only_toolpkg',
     displayName: core_proxy.LocalizedText(
       values: <String, String>{'default': 'Module ToolPkg'},
@@ -3244,7 +3315,7 @@ class _ToolPkgDslTestBridge extends OperitRuntimeBridge {
   /// Encodes decoded test responses using the current native bridge envelope.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    return encodeCoreLink(<Object?>[0, await call(request)]);
+    return encodeCoreLink({'Ok': await call(request)});
   }
 
   @override

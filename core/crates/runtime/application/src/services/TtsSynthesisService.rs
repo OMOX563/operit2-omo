@@ -2,7 +2,6 @@
 
 use uuid::Uuid;
 
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_util::RuntimeStorageLayout::RUNTIME_TTS_AUDIO_DIR_PATH;
 
@@ -21,6 +20,7 @@ use operit_util::TtsSegmenter::TtsSegmenter;
 pub struct TtsSynthesisService {
     paths: RuntimeStorePaths,
     ttsConfigManager: TtsConfigManager,
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
     context: Option<HostManager>,
 }
 
@@ -65,20 +65,30 @@ impl TtsSynthesisService {
         Self::newWithContext(paths, context.clone())
     }
 
-    /// Creates a synthesis service for explicit runtime paths.
-    pub fn new(paths: RuntimeStorePaths) -> Self {
+
+    /// Creates a synthesis service backed by an explicit runtime storage host.
+    pub fn newWithStorage(
+        paths: RuntimeStorePaths,
+        storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
-            ttsConfigManager: TtsConfigManager::new(paths.clone()),
+            ttsConfigManager: TtsConfigManager::newWithStorage(paths.clone(), storageHost.clone()),
             paths,
+            storageHost,
             context: None,
         }
     }
 
     /// Creates a synthesis service with runtime paths and host context.
     pub fn newWithContext(paths: RuntimeStorePaths, context: HostManager) -> Self {
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .expect("TTS synthesis requires the runtime storage host");
         Self {
-            ttsConfigManager: TtsConfigManager::new(paths.clone()),
+            ttsConfigManager: TtsConfigManager::newWithStorage(paths.clone(), storageHost.clone()),
             paths,
+            storageHost,
             context: Some(context),
         }
     }
@@ -137,7 +147,7 @@ impl TtsSynthesisService {
     ) -> Result<TtsSynthesisResult, String> {
         let voiceService = self.createVoiceService(config)?;
         let segments = TtsSegmenter::segment(&cleanedText, 4000);
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         let mut audioPaths = Vec::new();
         let mut audioStoragePaths = Vec::new();
         for (index, segment) in segments.iter().enumerate() {

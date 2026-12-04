@@ -15,13 +15,19 @@ impl RuntimeSessionPublishingTerminalHost {
 
     /// Publishes the current terminal session snapshot through RuntimeTerminalService.
     fn publish_sessions(&self) -> operit_host_api::HostResult<()> {
-        crate::services::publish_terminal_sessions_for_host(self)
+        crate::services::publish_terminal_sessions_for_host(self.inner.as_ref())
             .map(|_| ())
             .map_err(operit_host_api::HostError::new)
     }
 }
 
 impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
+    /// Publishes fresh interactive and command processes without shell bootstrap commands.
+    fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<operit_host_api::TerminalSessionInfo> {
+        let session = self.inner.openTerminalSession(request)?;
+        self.publish_sessions()?;
+        Ok(session)
+    }
     /// Forwards the platform-owned editing schema.
     fn terminalProfileSupport(
         &self,
@@ -53,6 +59,26 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         &self,
     ) -> operit_host_api::HostResult<Vec<operit_host_api::TerminalDistribution>> {
         self.inner.terminalDistributions()
+    }
+    /// Exposes managed storage from the registry's owning host.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<operit_host_api::TerminalDistributionStorage>> {
+        self.inner.terminalDistributionStorage()
+    }
+    /// Preserves profile and session checks before deleting installed files.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        self.inner.removeTerminalDistribution(instanceId)
+    }
+    /// Resolves references through the native host rather than client path comparisons.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[operit_host_api::TerminalProfile]) -> HostResult<Vec<String>> {
+        self.inner.terminalDistributionProfileIds(instanceId, profiles)
+    }
+    /// Clears only the download cache protected by installation locks.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        self.inner.clearTerminalDistributionCache()
+    }
+    /// Opens the selected instance on the Core device.
+    fn openTerminalDistributionDirectory(&self, instanceId: &str) -> HostResult<()> {
+        self.inner.openTerminalDistributionDirectory(instanceId)
     }
     /// Preserves the host's installation rollback boundary.
     fn discardTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
@@ -139,6 +165,13 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
     }
 
     /// Reads buffered PTY output from the wrapped host.
+    /// Awaits binary output from the backend that owns this exact session.
+    fn nextPtySessionOutput<'a>(&'a self, sessionId: &'a str) -> operit_host_api::TerminalPtyOutputFuture<'a> {
+        Box::pin(async move {
+            self.inner.nextPtySessionOutput(sessionId).await
+        })
+    }
+
     fn readPtySession(&self, sessionId: &str) -> operit_host_api::HostResult<Vec<u8>> {
         self.inner.readPtySession(sessionId)
     }
@@ -158,9 +191,13 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         self.inner.resizePtySession(sessionId, rows, cols)
     }
 
-    /// Polls one PTY session exit state from the wrapped host.
+    /// Publishes observed process exits even when a command has no workspace output subscriber.
     fn pollPtyExitCode(&self, sessionId: &str) -> operit_host_api::HostResult<Option<i32>> {
-        self.inner.pollPtyExitCode(sessionId)
+        let exitCode = self.inner.pollPtyExitCode(sessionId)?;
+        if exitCode.is_some() {
+            self.publish_sessions()?;
+        }
+        Ok(exitCode)
     }
 
     /// Closes a PTY session and publishes the updated session list.

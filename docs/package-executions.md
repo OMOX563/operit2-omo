@@ -1,7 +1,12 @@
 # Package execution and bounded waits
 
+All model providers use the same registered tool surface, subject to the active
+tool policies. Local model providers receive ordinary built-in tool definitions
+and the package activation tools. Built-ins such as `edit_file` and `package_wait`
+are called directly.
+
 AI calls to namespaced tools (`package:tool`, including MCP namespaces) run as
-runtime-owned executions. Both `package_proxy` and CLI `proxy` resolve their
+runtime-owned executions. `package_proxy` resolves its
 target through the existing permission and hook pipeline. Native built-in tools
 retain their ordinary execution contract. Direct SDK calls inside a package keep
 their awaited final-result semantics so dependent operations remain ordered.
@@ -49,6 +54,16 @@ return values are decoded at the JavaScript JSON boundary, so objects and arrays
 remain structured instead of becoming JSON-encoded strings. JSON-looking strings
 remain strings, and package-owned keys (including `__type`) are preserved.
 
+Packages may opt into separate user and model results by returning
+`{ "$operitToolResult": { "display": fullValue, "model": conciseValue } }`,
+including through `complete(...)`. Ordinary return values keep their existing
+behavior. The explicit contract is decoded once at the package boundary and
+retained when one package forwards another package's result. Foreground results,
+background receipts, `package_wait`, and persisted chat history select the same
+model projection; result renderers receive the display projection. Empty and
+null model values are preserved. See [tool display semantics](tool-display-semantics.md)
+for the TypeScript contract and validation rules.
+
 Running calls return a flat receipt, for example:
 
 ```json
@@ -63,38 +78,36 @@ The `executions` envelope, `cursor`, `timed_out`, empty output arrays, null erro
 and zero counters are not sent to the model. Execution ownership, retained
 results, output offsets and delivery progress remain in the runtime.
 
-`package_wait` accepts optional `execution_id` and `timeout_ms` (default 20000,
-range 0–20000). With an ID it reads that exact execution, including an already
+`package_wait` accepts optional `execution_id` and `timeout_ms` (default 30000,
+range 0–30000). With an ID it reads that exact execution, including an already
 completed result. Without an ID it snapshots existing executions in the same
 authenticated configuration owner and chat, including completed results not yet
 delivered. Later invocations do not join an outstanding wait. An empty snapshot
-returns `{"status":"idle"}` immediately. CLI models call it through `proxy` with
-`tool_name: "package_wait"`.
+returns an idle receipt immediately. Models call `package_wait` directly.
 
 Wait receipts retain `execution_id`, `tool_name` and `status` so the model can
 associate a result with its original operation, even when waiting without an ID.
 An observed execution failure is reported inside the receipt; the wait itself
 only fails when observation cannot be performed.
 
-The CLI TUI renders `package_wait` as an ordinary tool row (`→`) for direct
-calls and calls through either proxy, including merged call/result rows. Its
+The CLI TUI renders `package_wait` as an ordinary tool row (`→`), including
+merged call/result rows. Its
 built-in symbols use an exhaustive match on the canonical `BuiltinToolName`
 catalog: adding a built-in requires assigning its TUI symbol at compile time.
-The CLI public `search` tool uses the search symbol (`⌕`).
 
-Wait returns on new intermediate output, completion of any selected invocation,
-or expiry of its single total budget. Each response collects one ready execution;
+Wait returns when a selected invocation finishes or the wait budget expires.
+Intermediate output accumulates until the wait returns. Use `timeout_ms: 0` to
+take an immediate snapshot. Each response collects one execution.
 `pending_execution_count` reports how many selected executions still need reads,
 and is included only when another execution besides the returned one needs a read.
 This keeps unrelated completed results from being merged into an oversized tool
-response. Each output entry has a monotonically increasing `sequence`, UTF-8 byte
-`offset`, textual `value` and `complete` flag. Large intermediate events are
-split into Unicode-safe fragments under a 20 KB serialized JSON output budget;
-concatenate fragments with the same sequence before interpreting structured JSON
-text. `has_more_output: true` means another wait can immediately read retained
-fragments; the field is omitted when there are none. A running status,
-`has_more_output`, or a nonzero `pending_execution_count` calls for more reads.
-Subsequent reads consume
+response. Ordinary output entries are strings, without per-entry delivery metadata.
+Large intermediate events are split into Unicode-safe fragments under a 20 KB
+serialized JSON output budget. Only split entries carry `sequence`, UTF-8 byte
+`offset`, textual `value` and `complete`; concatenate fragments with the same
+sequence before interpreting structured JSON text. `has_more_output: true`
+indicates retained fragments that can be read if
+needed. Subsequent reads consume
 only new output; final results remain available through an explicit ID. Completed
 executions disappear from the implicit snapshot only after all their output and
 final results have been delivered. Executions and their retained output belong to the current runtime;
@@ -112,7 +125,7 @@ turn: the model receives later results through `package_wait`.
 
 ## Terminal integration
 
-The Super Admin AI package exposes `terminal`, `list_terminals`, `get_screen`,
+The Super Admin AI package exposes `terminal`, `terminal_open`, `list_terminals`, `get_screen`,
 `input` and `close`. `terminal_wait` and terminal-specific foreground timeout and
 background arguments are removed. Proxy `timeout_ms: 0` provides immediate
 background execution through the same execution manager as every package tool.
@@ -121,9 +134,18 @@ background execution through the same execution manager as every package tool.
 reserves an available named session and streams until actual command completion.
 It has no foreground deadline. The start event contains `sessionId` for input,
 screen and close; chunks carry live output; the completion event carries the
-actual final receipt. Super Admin forwards start and chunk events to its package
-execution and retains its function until the completion event. Closing an output
+actual final receipt. Super Admin emits only `{sessionId}` at startup and plain
+text for output chunks, forwards them to its package execution
+and retains its function and session lease until completion or failure. Closing an output
 iterator detaches observation while the session still owns the running command.
+The final AI terminal result omits the SDK receipt's cumulative `output`: chunk
+events are the sole delivery channel for command output. Completion returns exit
+code, session ID and any large-output file reference and character count. Terminal
+environment catalogs, platform details, duplicate completion flags, wait durations
+and repeated paging hints are omitted. Unread chunks
+remain available through the existing execution cursor and `has_more_output`,
+so receiving completion does not discard pending output. Repeated text in
+distinct chunks is preserved without content-based deduplication.
 The existing SDK `run`, `wait` and `execStream` interfaces retain their contracts.
 
 Slow or suspended tasks may retain resources. Foreground expiry does not imply

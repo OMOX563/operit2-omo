@@ -8,7 +8,6 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../common/components/AdaptiveSidePanel.dart';
 import '../../../common/contributions/PluginWorkspacePresentation.dart';
 import '../../../common/markdown/MarkdownLink.dart';
-import '../../../common/markdown/MarkdownFileScope.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/layout/SidebarDockController.dart';
@@ -76,24 +75,20 @@ class WorkspaceShell extends StatelessWidget {
 
   /// Opens resolved message paths even while the workspace panel is unmounted.
   Future<void> _openLinkedFile(String path, String language) async {
-    final resolved = resolveMarkdownFilePath(
-      path,
-      fileDirectory,
-      decodePath: false,
-    );
+    final resolved = await _clients.application
+        .workspaceService()
+        .resolveFileAddress(path: path, directory: fileDirectory);
     await workspaceSession.openFile(
       path: resolved,
       relativePath: resolved,
       readText: onReadWorkspaceTextFile,
-      resolveOpener: () async => resolved.startsWith('/')
-          ? (await PluginWorkspacePresentation.forFile(
-              clients: _clients,
-              path: resolved,
-              relativePath: resolved,
-              language: language,
-              chatId: currentChatId,
-            )).firstOrNull
-          : null,
+      resolveOpener: () async => (await PluginWorkspacePresentation.forFile(
+        clients: _clients,
+        path: resolved,
+        relativePath: resolved,
+        language: language,
+        chatId: currentChatId,
+      )).firstOrNull,
     );
     workspaceSession.isOpen = true;
     if (identical(session, workspaceSession)) {

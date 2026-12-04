@@ -9,12 +9,14 @@ import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../theme/OperitGlassSurface.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 import 'browser/WorkspaceBrowserContent.dart';
+import 'device/WorkspaceDeviceSurfaceContent.dart';
 import 'browser/automation/WorkspaceWebVisitContent.dart';
 import 'WorkspaceFileBrowserContent.dart';
 import 'WorkspaceFilePreviewContent.dart';
 import 'WorkspaceHomeContent.dart';
 import 'WorkspaceOverviewModels.dart';
 import 'WorkspaceTabModels.dart';
+import 'WorkspaceArtifactOwner.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
 import 'terminal/WorkspaceTerminalContent.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
@@ -49,6 +51,12 @@ class WorkspaceTabContent extends StatelessWidget {
     required this.filesListingRevision,
     required this.onOpenTerminal,
     this.onChooseTerminal,
+    this.onOpenDeviceSurface,
+    this.onChooseDeviceSurface,
+    this.onDeviceSurfaceTargetChanged,
+    this.deviceSurfaces = const [],
+    this.onSelectDeviceSurface,
+    this.onCloseDeviceSurface,
     required this.onOpenTerminalSessions,
     required this.onOpenBrowserSessions,
     required this.onOpenBrowser,
@@ -94,9 +102,17 @@ class WorkspaceTabContent extends StatelessWidget {
   final int filesListingRevision;
   final VoidCallback onOpenTerminal;
   final VoidCallback? onChooseTerminal;
+  final VoidCallback? onOpenDeviceSurface;
+  final VoidCallback? onChooseDeviceSurface;
+  final List<WorkspaceTab> deviceSurfaces;
+  final void Function(String? windowId, String title)?
+  onDeviceSurfaceTargetChanged;
+  final ValueChanged<WorkspaceTab>? onSelectDeviceSurface;
+  final ValueChanged<WorkspaceTab>? onCloseDeviceSurface;
   final VoidCallback onOpenTerminalSessions;
   final VoidCallback onOpenBrowserSessions;
   final void Function({
+    WorkspaceArtifactOwner? owner,
     String? url,
     String? localFilePath,
     String? workspaceHtmlPath,
@@ -105,7 +121,7 @@ class WorkspaceTabContent extends StatelessWidget {
   final ValueChanged<WorkspaceTerminalSessionInfo>? onSelectTerminalSession;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onCloseTerminalSession;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
   final VoidCallback onCloseCurrentTab;
   final VoidCallback onOpenWorkspaceCreator;
   final Future<void> Function(String workspace) onBindWorkspace;
@@ -134,6 +150,11 @@ class WorkspaceTabContent extends StatelessWidget {
           onUnbindWorkspace: onUnbindWorkspace,
           onOpenTerminal: onOpenTerminal,
           onChooseTerminal: onChooseTerminal,
+          onOpenDeviceSurface: onOpenDeviceSurface,
+          onChooseDeviceSurface: onChooseDeviceSurface,
+          deviceSurfaces: deviceSurfaces,
+          onSelectDeviceSurface: onSelectDeviceSurface,
+          onCloseDeviceSurface: onCloseDeviceSurface,
           onOpenTerminalSessions: onOpenTerminalSessions,
           onOpenBrowserSessions: onOpenBrowserSessions,
           onOpenBrowser: () => onOpenBrowser(),
@@ -185,6 +206,7 @@ class WorkspaceTabContent extends StatelessWidget {
           fileClipboard: fileClipboard,
           protectWorkspaceRoots: workspacePath?.trim().isNotEmpty == true,
           onOpenFile: onOpenFile,
+          onOpenWorkspaceFile: onOpenWorkspaceFile,
         );
       case WorkspaceTabKind.terminal:
         final sessionId = tab.terminalSessionId;
@@ -197,12 +219,14 @@ class WorkspaceTabContent extends StatelessWidget {
           );
         }
         return WorkspaceTerminalContent(
+          owner: tab.owner,
           sessionId: sessionId,
           terminalType: terminalType,
           workingDir: tab.terminalWorkingDir ?? '',
         );
       case WorkspaceTabKind.browser:
         return WorkspaceBrowserContent(
+          owner: tab.owner,
           sessionId: tab.browserSessionId,
           workspacePath: workspacePath,
           initialUrl: tab.url,
@@ -214,8 +238,21 @@ class WorkspaceTabContent extends StatelessWidget {
           onReadWorkspaceFileBytes: onReadWorkspaceFileBytes,
           onWriteWorkspaceFileBytes: onWriteWorkspaceFileBytes,
           onOpenWorkspaceFile: onOpenWorkspaceFile,
-          onOpenBrowserTab: onOpenBrowser,
+          onOpenBrowserTab: ({url, localFilePath, workspaceHtmlPath}) =>
+              onOpenBrowser(
+                owner: tab.owner,
+                url: url,
+                localFilePath: localFilePath,
+                workspaceHtmlPath: workspaceHtmlPath,
+              ),
           onCloseRequested: onCloseCurrentTab,
+        );
+      case WorkspaceTabKind.deviceSurface:
+        return WorkspaceDeviceSurfaceContent(
+          owner: tab.owner,
+          windowId: tab.deviceWindowId,
+          title: tab.title,
+          onTargetChanged: onDeviceSurfaceTargetChanged,
         );
       case WorkspaceTabKind.webVisit:
         final request = tab.webVisitRequest;
@@ -226,9 +263,7 @@ class WorkspaceTabContent extends StatelessWidget {
             subtitle: 'visit_web 请求未指定。',
           );
         }
-        return WorkspaceWebVisitContent(
-          request: request,
-        );
+        return WorkspaceWebVisitContent(request: request);
       case WorkspaceTabKind.filePreview:
         if (tab.pluginPresentation case final presentation?) {
           return PluginWorkspacePageHost(

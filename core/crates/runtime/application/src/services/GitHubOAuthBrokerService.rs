@@ -168,7 +168,7 @@ impl GitHubOAuthBrokerService {
             avatarUrl: result.user.avatar_url,
             ..GitHubUser::default()
         };
-        GitHubAuthPreferences::getInstance()
+        GitHubAuthPreferences::withStorage(self.context.runtimeStorageHost.clone().expect("GitHub authorization requires runtime storage"))
             .saveAuthInfo(
                 &result.access_token,
                 &result.token_type,
@@ -193,6 +193,7 @@ impl GitHubOAuthBrokerService {
         let response = self
             .http_host()?
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: url.to_string(),
                 method: "POST".to_string(),
                 headers: vec![

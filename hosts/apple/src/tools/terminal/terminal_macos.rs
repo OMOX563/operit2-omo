@@ -90,6 +90,15 @@ impl AppleTerminalHost {
 }
 
 impl TerminalHost for AppleTerminalHost {
+    /// Preserves macOS backend selection while launching a process-owned PTY.
+    fn openTerminalSession(&self, request: &operit_host_api::TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
+        #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+        if request.terminal == "arm64" { return self.arm64.openTerminalSession(request); }
+        let mut session = self.hostForType(&request.terminal, &request.terminalType)?.openTerminalSession(request)?;
+        session.platform = PLATFORM.into();
+        Ok(session)
+    }
+
     /// Declares custom native shell launchers without exposing emulated backend internals.
     fn terminalProfileSupport(&self) -> HostResult<Vec<operit_host_api::TerminalProfileSupport>> {
         Ok(self
@@ -210,6 +219,15 @@ impl TerminalHost for AppleTerminalHost {
             rows,
             cols,
         )
+    }
+
+    /// Awaits binary output from the backend that owns this exact session.
+    fn nextPtySessionOutput<'a>(&'a self, sessionId: &'a str) -> operit_host_api::TerminalPtyOutputFuture<'a> {
+        Box::pin(async move {
+            #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+            if sessionId.starts_with("macos-arm64-") { return self.arm64.nextPtySessionOutput(sessionId).await; }
+            self.hostForSession(sessionId)?.nextPtySessionOutput(sessionId).await
+        })
     }
 
     fn readPtySession(&self, sessionId: &str) -> HostResult<Vec<u8>> {

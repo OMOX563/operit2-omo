@@ -11,16 +11,16 @@ use serde_json::{json, Value};
 
 use crate::chat::config::SystemPromptConfig::{
     PackageInfo, SystemPromptConfig, SystemPromptOptions, SystemPromptWithCustomOptions,
-    ToolExposureMode as SystemToolExposureMode,
 };
 use crate::chat::config::SystemToolPrompts::SystemToolPrompts;
 use crate::chat::enhance::ConversationService::{
     ConversationService, HistoryHookContext, PrepareConversationHistoryRequest,
-    PromptHistoryHookDispatcher, SystemPromptComposer, ToolExposureMode,
+    PromptHistoryHookDispatcher, SystemPromptComposer,
 };
 use crate::chat::enhance::MultiServiceManager::{MultiServiceManager, SharedAIServiceHandle};
 use crate::chat::enhance::ConversationContext::{ConversationContext, ConversationContextCache};
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
+use crate::chat::llmprovider::StructuredToolCallBridge::StructuredToolCallBridge;
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::chat::llmprovider::AIService::{
     ensure_response_completed, response_stream_from_chunks, AiServiceError, SendMessageRequest, SharedAiResponseStream,
@@ -33,22 +33,23 @@ use crate::runtime_support::{
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::CoreValue;
+use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_model::FunctionType::FunctionType;
 use operit_model::InputProcessingState::InputProcessingState;
 use operit_model::ModelConfigData::ResolvedModelConfig;
-use operit_model::ModelParameter::ModelParameter;
+use operit_model::ModelParameter::{
+    ModelParameter, ParameterCategory, ParameterValueType,
+};
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
+use operit_model::ProviderQuota::{mask_api_key_fingerprint, UsageRequestStatus};
 use operit_store::repository::UsageStatisticsStore::UsageRequestSource;
 pub use super::TurnTokenUsage::TurnTokenSnapshot;
 use super::TurnTokenUsage::{RequestTokenUsage, TurnTokenUsage};
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use crate::chat::config::SystemPromptConfig::WorkspacePathMapping;
 use operit_tools::runtime_support::{CoreRouteResumeContext, ToolRuntimeSupport};
-use operit_tools::tools::climode::CliToolModeSupport::{
-    CliToolModeSupport, ToolExposureMode as ResolvedToolExposureMode,
-};
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::ConversationMarkupManager::{
     ConversationMarkupManager, ToolResult, ENHANCED_EMPTY_RESPONSE_WARNING,
@@ -56,7 +57,7 @@ use operit_tools::ConversationMarkupManager::{
 };
 use operit_tools::ToolExecutionManager::{
     AITool as RuntimeAITool, RouteChangeIntent, ToolExecutionBatch, ToolExecutionManager,
-    ToolExposureMode as RuntimeToolExposureMode, ToolInvocation, ToolRuntimeContext,
+    ToolInvocation, ToolRuntimeContext,
 };
 use operit_util::stream::RevisableTextStream::{ResponseStreamItem, RevisableTextStream};
 use operit_util::stream::RevisableTextStream::{TextStreamEvent, TextStreamEventType};
@@ -87,10 +88,10 @@ pub struct EnhancedAIService {
     pub init_scope: InitScopeMirror,
     pub init_mutex: InitMutexMirror,
     pub conversation_service: ConversationService,
-    pub file_binding_service: FileBindingServiceMirror,
     pub tool_handler: AIToolHandler,
     pub input_processing_state: MutableStateFlow<InputProcessingState>,
     pub request_window_estimate_flow: MutableStateFlow<Option<i64>>,
+    pub request_window_breakdown_flow: MutableStateFlow<Option<ContextWindowBreakdown>>,
     pub api_preferences: ApiPreferencesMirror,
     pub tool_processing_scope: ToolProcessingScopeMirror,
     pub package_manager: PackageManagerMirror,
@@ -104,6 +105,7 @@ pub struct EnhancedAISharedState {
     pub responseRound: i32,
     pub turn_token_usage: TurnTokenUsage,
     pub request_window_estimate: Option<i64>,
+    pub request_window_breakdown: Option<ContextWindowBreakdown>,
     pub active_execution_contexts: BTreeMap<i32, MessageExecutionContext>,
     pub next_execution_context_id: i32,
     /// Invalidates sends that are still waiting to register their response task.
@@ -541,6 +543,7 @@ pub enum SendMessageLifecycleStage {
     GetAvailableToolsForFunction,
     BeforeFinalizePromptHook,
     BeforeSendToModelHook,
+    ApplyPromptHookModelParameters,
     StripGeminiThoughtSignatureMeta,
     ApplyFinalizedCurrentUserTurn,
     SyncRequestHistoryToExecutionContext,
@@ -583,7 +586,6 @@ pub struct SendMessageRuntime {
     pub chatModelHasDirectVideo: bool,
     pub chatModelHasDirectImage: bool,
     pub useToolCallApi: bool,
-    pub toolExposureMode: ToolExposureMode,
     pub modelConfig: ResolvedModelConfig,
     pub modelParameters: Vec<ModelParameter<Value>>,
     pub availableTools: Vec<ToolPrompt>,
@@ -595,9 +597,6 @@ pub struct InitScopeMirror;
 
 #[derive(Clone, Debug)]
 pub struct InitMutexMirror;
-
-#[derive(Clone, Debug)]
-pub struct FileBindingServiceMirror;
 
 #[derive(Clone, Debug)]
 pub struct ApiPreferencesMirror;
@@ -680,13 +679,17 @@ pub enum PromptPreparationPurpose {
 
 pub struct RuntimePromptHistoryHooks {
     purpose: PromptPreparationPurpose,
+    prompt_hooks: Arc<PromptHookRegistry>,
 }
 
 /// Finalizes an independent estimate through its own handlers in send-stage order.
-async fn finalize_estimate_prompt(mut context: PromptHookContext) -> Result<PromptHookContext, String> {
+async fn finalize_estimate_prompt(
+    mut context: PromptHookContext,
+    prompt_hooks: &PromptHookRegistry,
+) -> Result<PromptHookContext, String> {
     for stage in ["before_finalize_prompt", "before_send_to_model"] {
         context.stage = stage.into();
-        context = PromptHookRegistry::dispatchPromptEstimateFinalizeHooks(context).await?;
+        context = prompt_hooks.dispatchPromptEstimateFinalizeHooks(context).await?;
     }
     Ok(context)
 }
@@ -716,8 +719,8 @@ impl PromptHistoryHookDispatcher for RuntimePromptHistoryHooks {
                 metadata: btree_to_value_map(&context.metadata),
             };
             let dispatched = match self.purpose {
-                PromptPreparationPurpose::Send => PromptHookRegistry::dispatchPromptHistoryHooks(context).await?,
-                PromptPreparationPurpose::Estimate => PromptHookRegistry::dispatchPromptEstimateHistoryHooks(context).await?,
+                PromptPreparationPurpose::Send => self.prompt_hooks.dispatchPromptHistoryHooks(context).await?,
+                PromptPreparationPurpose::Estimate => self.prompt_hooks.dispatchPromptEstimateHistoryHooks(context).await?,
             };
 
             Ok(HistoryHookContext {
@@ -763,12 +766,22 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                 }
             } else { None };
             let filesystem = context.runtimeStorageHost.as_ref().map(|_| context.vfs()).transpose()?;
-            let primary_directory = request.workspace_path.as_deref().or(output_path.as_deref());
+            let qualified_folders = request.workspace_path.iter().chain(request.workspace_folders.iter())
+                .any(|path| operit_vfs::VfsPath::splitNodePath(path).is_some());
+            let local_node_id = if qualified_folders {
+                let storage = context.runtimeStorageHost.clone()
+                    .ok_or("Runtime storage is required for workspace ownership")?;
+                Some(operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage).identity()?.nodeId)
+            } else { None };
+            let (workspace_path, workspace_folders) = normalize_workspace_prompt_paths(
+                request.workspace_path.as_deref(), &request.workspace_folders, local_node_id.as_deref(),
+            )?;
+            let primary_directory = workspace_path.as_deref().or(output_path.as_deref());
             let workspace_path_mappings = filesystem.as_ref().map(|filesystem| {
-                resolve_workspace_path_mappings(filesystem, primary_directory, &request.workspace_folders)
+                resolve_workspace_path_mappings(filesystem, primary_directory, &workspace_folders)
             }).unwrap_or_default();
             let terminal_path_mappings = resolve_terminal_path_mappings(
-                context.terminalHost.as_deref(), filesystem.as_ref(), primary_directory, &request.workspace_folders,
+                context.terminalHost.as_deref(), filesystem.as_ref(), primary_directory, &workspace_folders,
             );
             let package_manager = self.tool_handler.getOrCreatePackageManager();
             let (enabled_packages, mcp_servers) = {
@@ -814,12 +827,14 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                 "executionContext".to_string(),
                 self.executionContext.clone(),
             );
-            SystemPromptConfig::getSystemPromptWithCustomPrompts(SystemPromptWithCustomOptions {
+            let prompt_hooks = self.provider_runtime_context.prompt_hooks();
+            SystemPromptConfig::getSystemPromptWithCustomPrompts(prompt_hooks, SystemPromptWithCustomOptions {
                 base: SystemPromptOptions {
                     chat_id: request.chat_id.clone(),
-                    workspace_path: request.workspace_path.clone(),
+                    prompt_function_type: Some(request.prompt_function_type.clone()),
+                    workspace_path,
                     output_path,
-                    workspace_folders: request.workspace_folders.clone(),
+                    workspace_folders,
                     workspace_path_mappings,
                     terminal_path_mappings,
                     use_english,
@@ -831,10 +846,6 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                     chat_model_has_direct_audio: request.chat_model_has_direct_audio,
                     chat_model_has_direct_video: request.chat_model_has_direct_video,
                     use_tool_call_api: request.use_tool_call_api,
-                    tool_exposure_mode: match request.tool_exposure_mode {
-                        ToolExposureMode::Full => SystemToolExposureMode::FULL,
-                        ToolExposureMode::Cli => SystemToolExposureMode::CLI,
-                    },
                     host_environment,
                     enabled_packages,
                     mcp_servers,
@@ -864,10 +875,10 @@ impl EnhancedAIService {
             init_scope: InitScopeMirror,
             init_mutex: InitMutexMirror,
             conversation_service,
-            file_binding_service: FileBindingServiceMirror,
             tool_handler,
             input_processing_state: mutableStateFlow(InputProcessingState::Idle),
             request_window_estimate_flow: mutableStateFlow(None),
+            request_window_breakdown_flow: mutableStateFlow(None),
             api_preferences: ApiPreferencesMirror,
             tool_processing_scope: ToolProcessingScopeMirror,
             package_manager: PackageManagerMirror,
@@ -938,7 +949,20 @@ impl EnhancedAIService {
     }
 
     pub fn publishRequestWindowEstimate(&mut self, windowSize: i64) {
-        self.shared_state().request_window_estimate = Some(windowSize);
+        self.publishRequestWindowEstimateWithBreakdown(windowSize, None);
+    }
+
+    pub fn publishRequestWindowEstimateWithBreakdown(
+        &mut self,
+        windowSize: i64,
+        breakdown: Option<ContextWindowBreakdown>,
+    ) {
+        {
+            let mut shared = self.shared_state();
+            shared.request_window_estimate = Some(windowSize);
+            shared.request_window_breakdown = breakdown;
+        }
+        self.request_window_breakdown_flow.set_value(breakdown);
         self.request_window_estimate_flow
             .set_value(Some(windowSize));
     }
@@ -950,29 +974,45 @@ impl EnhancedAIService {
         availableTools: &[ToolPrompt],
         publishEstimate: bool,
     ) -> Result<i64, AiServiceError> {
+        let (windowSize, _) = self
+            .estimatePreparedRequestWindowWithBreakdown(
+                serviceForFunction,
+                preparedHistory,
+                availableTools,
+                publishEstimate,
+            )
+            .await?;
+        Ok(windowSize)
+    }
+
+    pub async fn estimatePreparedRequestWindowWithBreakdown(
+        &mut self,
+        serviceForFunction: SharedAIServiceHandle,
+        preparedHistory: &[PromptTurn],
+        availableTools: &[ToolPrompt],
+        publishEstimate: bool,
+    ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
         let windowSize = {
             let service = serviceForFunction.lock().await;
             service
                 .calculate_input_tokens(preparedHistory, availableTools)
                 .await?
         };
+        let breakdown =
+            calculate_context_window_breakdown(preparedHistory, availableTools, windowSize);
         if publishEstimate {
-            self.publishRequestWindowEstimate(windowSize);
+            self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
         }
-        Ok(windowSize)
+        Ok((windowSize, breakdown))
     }
 
     /// Applies final prompt hooks and preserves execution failures for the caller.
-    pub async fn applyPromptFinalizeHooks<F, Fut>(
+    pub async fn applyPromptFinalizeHooks(
         &self,
         initialContext: PromptHookContext,
-        dispatchHooks: F,
-    ) -> Result<PromptHookContext, String>
-    where
-        F: FnOnce(PromptHookContext) -> Fut,
-        Fut: std::future::Future<Output = Result<PromptHookContext, String>>,
-    {
-        dispatchHooks(initialContext).await
+        prompt_hooks: &PromptHookRegistry,
+    ) -> Result<PromptHookContext, String> {
+        prompt_hooks.dispatchPromptFinalizeHooks(initialContext).await
     }
 
     /// Correlates final prompt hooks with the same resolved execution participant used by tools.
@@ -984,8 +1024,15 @@ impl EnhancedAIService {
         enableThinking: bool,
         stream: bool,
         isSubTask: bool,
-    ) -> HashMap<String, Value> {
-        HashMap::from([
+    ) -> Result<HashMap<String, Value>, AiServiceError> {
+        let context = self.tool_handler.getContext();
+        let outputPath = match (context.runtimeStorageHost.as_ref(), chatId.as_deref()) {
+            (Some(storage), Some(chat)) => operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone())
+                .directory(chat).map_err(AiServiceError::RequestFailed)?,
+            _ => None,
+        };
+        Ok(HashMap::from([
+            ("outputPath".to_string(), json!(outputPath)),
             ("workspacePath".to_string(), json!(workspacePath)),
             ("enableThinking".to_string(), json!(enableThinking)),
             ("stream".to_string(), json!(stream)),
@@ -995,7 +1042,7 @@ impl EnhancedAIService {
                 "executionContext".to_string(),
                 json!({ "chatId": chatId, "participantId": participantId }),
             ),
-        ])
+        ]))
     }
 
     /// Reconciles finalized input with the current user turn before counting or sending.
@@ -1041,7 +1088,10 @@ impl EnhancedAIService {
         let chatModelHasDirectAudio = config.capabilities.directAudio;
         let chatModelHasDirectVideo = config.capabilities.directVideo;
 
-        let history_hooks = RuntimePromptHistoryHooks { purpose };
+        let history_hooks = RuntimePromptHistoryHooks {
+            purpose,
+            prompt_hooks: self.provider_runtime_context.prompt_hooks(),
+        };
         let system_prompt_composer = RuntimeSystemPromptComposer {
             tool_handler: self.tool_handler.clone(),
             provider_runtime_context: self.provider_runtime_context.clone(),
@@ -1052,7 +1102,7 @@ impl EnhancedAIService {
         };
         let toolContext = toolRuntimeContextForConfiguration(
             &runtime.chatConfiguration, chatId.clone(), workspacePath.clone(),
-            workspaceFolders.clone(), &runtime.toolExposureMode,
+            workspaceFolders.clone(),
         )?;
         let hostContext = self.tool_handler.getContext();
         let fileDirectory = match hostContext.runtimeStorageHost {
@@ -1078,7 +1128,6 @@ impl EnhancedAIService {
                     chat_model_has_direct_video: chatModelHasDirectVideo,
                     use_tool_call_api: useToolCallApi,
                     chat_model_has_direct_image: chatModelHasDirectImage,
-                    tool_exposure_mode: runtime.toolExposureMode.clone(),
                     prompt_metadata: runtime.promptMetadata.clone(),
                     user_preferences_text: runtime.userPreferencesText.clone(),
                     intro_prompt: runtime.introPrompt.clone(),
@@ -1116,6 +1165,7 @@ impl EnhancedAIService {
         configuration: ChatConfigurationResult,
     ) -> Result<operit_model::ChatMessage::ChatMessage, AiServiceError> {
         options.message = crate::chat::enhance::InputProcessor::InputProcessor::process_user_input(
+            self.provider_runtime_context.prompt_hooks(),
             crate::chat::enhance::InputProcessor::ProcessUserInputRequest {
                 input: options.message, chat_id: options.chatId.clone(),
                 participant_id: Some(configuration.profile.id.clone()),
@@ -1176,7 +1226,6 @@ impl EnhancedAIService {
         };
         let context = toolRuntimeContextForConfiguration(
             configuration, Some(chatId), options.workspacePath, options.workspaceFolders,
-            &ToolExposureMode::Full,
         )?;
         let mut manager = self.multi_service_manager.clone();
         ToolExecutionManager::scopeToolRuntimeContext(context,
@@ -1216,9 +1265,10 @@ impl EnhancedAIService {
         metadata.extend(self.buildPromptFinalizeMetadata(
             sendOptions.chatId, sendOptions.executionParticipantId, options.workspacePath.clone(),
             true, true, false,
-        ));
+        )?);
+        let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         let finalized = self.applyPromptFinalizeHooks(PromptHookContext {
-            stage: "before_finalize_prompt".into(), chat_id: Some(chatId.to_string()),
+            stage: "before_send_to_model".into(),
             function_type: Some(function_type_name(&FunctionType::CHAT).into()),
             prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
             raw_input: Some(String::new()), processed_input: Some(String::new()),
@@ -1226,10 +1276,10 @@ impl EnhancedAIService {
             model_parameters: serializePromptHookModelParameters(&runtime.modelParameters),
             available_tools: serializePromptHookToolPrompts(&tools), metadata,
             ..PromptHookContext::default()
-        }, PromptHookRegistry::dispatchPromptFinalizeHooks).await.map_err(AiServiceError::RequestFailed)?;
+        }, &prompt_hooks).await.map_err(AiServiceError::RequestFailed)?;
         let finalized = self.applyPromptFinalizeHooks(PromptHookContext {
             stage: "before_send_to_model".into(), ..finalized
-        }, PromptHookRegistry::dispatchPromptFinalizeHooks).await.map_err(AiServiceError::RequestFailed)?;
+        }, &prompt_hooks).await.map_err(AiServiceError::RequestFailed)?;
         let processed = finalized.processed_input.ok_or_else(||
             AiServiceError::RequestFailed("Summary preparation removed processed input".into()))?;
         Ok(Self::conversationContext(
@@ -1277,13 +1327,14 @@ impl EnhancedAIService {
     #[allow(non_snake_case)]
     pub async fn generateConversationTitle(
         &mut self,
+        chatId: String,
         user_text: String,
         attachment_file_names: Vec<String>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<String, AiServiceError> {
         let mut multi_service_manager = self.multi_service_manager.clone();
         self.conversation_service
-            .generateConversationTitle(user_text, attachment_file_names, &mut multi_service_manager, onNonFatalError)
+            .generateConversationTitle(chatId, user_text, attachment_file_names, &mut multi_service_manager, onNonFatalError)
             .await
     }
 
@@ -1304,9 +1355,6 @@ impl EnhancedAIService {
             return Vec::new();
         }
         self.tool_handler.registerDefaultTools();
-        if runtime.toolExposureMode == ToolExposureMode::Cli {
-            return CliToolModeSupport::buildCliPublicToolPrompts(runtime.useEnglish);
-        }
         let host_environment = self.tool_handler.getHostEnvironmentDescriptor();
         let registered_tool_names = self.tool_handler.getAllToolNames();
         let categories = if runtime.useEnglish {
@@ -1357,9 +1405,10 @@ impl EnhancedAIService {
             functionType.clone(), chatId.clone(), Some(promptFunctionType.clone()),
             Some(runtime.chatConfiguration.profile.id.clone()), None, None, runtime,
         );
+        let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         applyToolPromptComposeHooksToAvailableTools(
-            tools, chatId, functionType, Some(promptFunctionType), runtime.useEnglish,
-            &runtime.chatConfiguration, workspacePath, workspaceFolders, &runtime.toolExposureMode,
+            &prompt_hooks, tools, chatId, functionType, Some(promptFunctionType), runtime.useEnglish,
+            &runtime.chatConfiguration, workspacePath, workspaceFolders,
         ).await
     }
 
@@ -1378,8 +1427,44 @@ impl EnhancedAIService {
         chatProviderIdOverride: Option<String>,
         chatModelIdOverride: Option<String>,
         publishEstimate: bool,
-        mut runtime: SendMessageRuntime,
+        runtime: SendMessageRuntime,
     ) -> Result<i64, AiServiceError> {
+        let (windowSize, _) = self
+            .estimateRequestWindowFromMemoryWithBreakdown(
+                message,
+                chatHistory,
+                chatId,
+                workspacePath,
+                workspaceFolders,
+                promptFunctionType,
+                participantId,
+                proxySenderName,
+                chatProviderIdOverride,
+                chatModelIdOverride,
+                publishEstimate,
+                runtime,
+            )
+            .await?;
+        Ok(windowSize)
+    }
+
+    /// Estimates the request window and category breakdown using the same workspace context as message sending.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn estimateRequestWindowFromMemoryWithBreakdown(
+        &mut self,
+        message: String,
+        chatHistory: Vec<PromptTurn>,
+        chatId: Option<String>,
+        workspacePath: Option<String>,
+        workspaceFolders: Vec<String>,
+        promptFunctionType: PromptFunctionType,
+        participantId: Option<String>,
+        proxySenderName: Option<String>,
+        chatProviderIdOverride: Option<String>,
+        chatModelIdOverride: Option<String>,
+        publishEstimate: bool,
+        mut runtime: SendMessageRuntime,
+    ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
         let preparedHistory = self
             .prepareConversationHistory(
                 chatHistory,
@@ -1422,7 +1507,7 @@ impl EnhancedAIService {
             false,
             false,
             false,
-        ));
+        )?);
         let context = PromptHookContext {
             stage: "before_finalize_prompt".into(),
             chat_id: chatId,
@@ -1436,14 +1521,17 @@ impl EnhancedAIService {
             metadata,
             ..PromptHookContext::default()
         };
-        let finalized = finalize_estimate_prompt(context)
-            .await.map_err(AiServiceError::RequestFailed)?;
+        let finalized = {
+            let prompt_hooks = self.provider_runtime_context.prompt_hooks();
+            finalize_estimate_prompt(context, &prompt_hooks)
+                .await.map_err(AiServiceError::RequestFailed)?
+        };
         let processedInput = finalized.processed_input
             .ok_or_else(|| AiServiceError::RequestFailed("Estimate hooks removed processed input".into()))?;
         let preparedHistory = self.applyFinalizedCurrentUserTurn(
             finalized.prepared_history, &message, &processedInput,
         );
-        self.estimatePreparedRequestWindow(
+        self.estimatePreparedRequestWindowWithBreakdown(
             serviceForFunction,
             &preparedHistory,
             &availableTools,
@@ -1531,6 +1619,11 @@ impl EnhancedAIService {
     #[allow(non_snake_case)]
     pub fn requestWindowEstimateFlow(&self) -> MutableStateFlow<Option<i64>> {
         self.request_window_estimate_flow.clone()
+    }
+
+    #[allow(non_snake_case)]
+    pub fn requestWindowBreakdownFlow(&self) -> MutableStateFlow<Option<ContextWindowBreakdown>> {
+        self.request_window_breakdown_flow.clone()
     }
 
     /// Sends a user message through the prompt, provider, and tool loop.
@@ -1708,12 +1801,6 @@ impl EnhancedAIService {
             chatModelHasDirectVideo: modelConfig.capabilities.directVideo,
             chatModelHasDirectImage: modelConfig.capabilities.directImage,
             useToolCallApi: modelConfig.capabilities.toolCall,
-            toolExposureMode: match ResolvedToolExposureMode::resolve(
-                modelConfig.apiProviderType.clone(),
-            ) {
-                ResolvedToolExposureMode::CLI => ToolExposureMode::Cli,
-                ResolvedToolExposureMode::FULL => ToolExposureMode::Full,
-            },
             modelConfig,
             modelParameters,
             availableTools: Vec::new(),
@@ -1751,7 +1838,6 @@ impl EnhancedAIService {
             options.chatId.clone(),
             options.workspacePath.clone(),
             options.workspaceFolders.clone(),
-            &runtime.toolExposureMode,
         )?;
         let mut service = self.clone();
         let producerStream = responseStream.clone();
@@ -1998,7 +2084,8 @@ impl EnhancedAIService {
             enableThinking,
             stream,
             isSubTask,
-        ));
+        )?);
+        let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         let beforeFinalizeContext = self
             .applyPromptFinalizeHooks(
                 PromptHookContext {
@@ -2016,7 +2103,7 @@ impl EnhancedAIService {
                     metadata: finalizeMetadata,
                     ..PromptHookContext::default()
                 },
-                PromptHookRegistry::dispatchPromptFinalizeHooks,
+                &prompt_hooks,
             )
             .await
             .map_err(AiServiceError::RequestFailed)?;
@@ -2034,7 +2121,7 @@ impl EnhancedAIService {
                     prepared_history: finalPreparedHistory.clone(),
                     ..beforeFinalizeContext
                 },
-                PromptHookRegistry::dispatchPromptFinalizeHooks,
+                &prompt_hooks,
             )
             .await
             .map_err(AiServiceError::RequestFailed)?;
@@ -2043,6 +2130,16 @@ impl EnhancedAIService {
             finalProcessedInput = processedInput;
         }
         finalPreparedHistory = beforeSendContext.prepared_history.clone();
+
+        // Finalize hooks own the request parameter override: the base list is
+        // serialized into their payload, mutations replace it as a whole, and
+        // the rebuilt list is written back so later tool rounds reuse it.
+        lifecycle.push(SendMessageLifecycleStage::ApplyPromptHookModelParameters);
+        let modelParameters = deserialize_prompt_hook_model_parameters(
+            &beforeSendContext.model_parameters,
+        )
+        .map_err(AiServiceError::RequestFailed)?;
+        runtime.modelParameters = modelParameters.clone();
 
         lifecycle.push(SendMessageLifecycleStage::StripGeminiThoughtSignatureMeta);
 
@@ -2111,6 +2208,12 @@ impl EnhancedAIService {
                 &execContext, serviceForFunction.clone(), functionType.clone(),
                 UsageRequestSource::CHAT_RESPONSE, chatId.clone(),
             )?;
+            tokenRequest.setAttribution(
+                stream,
+                runtime.modelConfig.providerId.clone(),
+                String::new(),
+                mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
+            );
             service
                 .send_message(SendMessageRequest {
                     chat_history: requestHistory.clone(),
@@ -2132,7 +2235,12 @@ impl EnhancedAIService {
         let mut provider_stream = match providerResult {
             Ok(stream) => stream,
             Err(error) => {
-                turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await?;
+                tokenRequest.markStatus(if matches!(error, AiServiceError::RequestCancelled) {
+                    UsageRequestStatus::CANCELLED
+                } else {
+                    UsageRequestStatus::FAILED
+                });
+                turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await;
                 self.invalidateExecutionContext(
                     &mut execContext,
                     "sendMessage.provider.error".to_string(),
@@ -2188,6 +2296,9 @@ impl EnhancedAIService {
                             )),
                         );
                     }
+                    if !content.is_empty() {
+                        tokenRequest.markFirstOutput();
+                    }
                     let _ = responseRevisions.append(&content);
                     chunkCount += 1;
                     totalChars += content.len() as i32;
@@ -2231,7 +2342,12 @@ impl EnhancedAIService {
                 }
             })
             .await;
-        let tokens = turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await?;
+        if !self.isExecutionContextActive(&execContext) {
+            tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
+        } else if provider_stream.terminal_failure().is_some() {
+            tokenRequest.markStatus(UsageRequestStatus::FAILED);
+        }
+        let tokens = turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await;
         if !self.isExecutionContextActive(&execContext) {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
@@ -2351,13 +2467,13 @@ impl EnhancedAIService {
             || execContext.roundManager.getCurrentRoundContent(),
         );
         let contextWindowStart = runtimeSupport.messageTimingNow();
-        let completedContextWindow = match self.estimatePreparedRequestWindow(
+        let completedContextWindow = match self.estimatePreparedRequestWindowWithBreakdown(
             runtime.aiService.clone(),
             &execContext.conversationHistory,
             &preparedRequest.availableTools,
             false,
         ).await {
-            Ok(windowSize) => Some(windowSize),
+            Ok((windowSize, breakdown)) => Some((windowSize, breakdown)),
             Err(error) => {
                 AppLogger::w(TAG, &format!("Completed request window estimate failed: {error}"));
                 None
@@ -2369,8 +2485,8 @@ impl EnhancedAIService {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         }
-        if let Some(windowSize) = completedContextWindow {
-            self.publishRequestWindowEstimate(windowSize);
+        if let Some((windowSize, breakdown)) = completedContextWindow {
+            self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
         }
         if !isSubTask && !runtime.textOnly {
             self.recordConversationContext(
@@ -2401,7 +2517,8 @@ impl EnhancedAIService {
         {
             let mut shared = self.shared_state();
             shared.last_reply_content = Some(execContext.roundManager.getDisplayContent());
-            shared.last_turn_context_window = completedContextWindow;
+            shared.last_turn_context_window =
+                completedContextWindow.map(|(windowSize, _)| windowSize);
         }
         let _ = finalProcessedInput;
         let _ = requestHistory;
@@ -2648,6 +2765,12 @@ impl EnhancedAIService {
                 context, runtime.aiService.clone(), functionType.clone(),
                 UsageRequestSource::TOOL_RESULT_RESPONSE, chatId.clone(),
             )?;
+            tokenRequest.setAttribution(
+                stream,
+                runtime.modelConfig.providerId.clone(),
+                String::new(),
+                mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
+            );
             service
                 .send_message(SendMessageRequest {
                     chat_history: currentChatHistory,
@@ -2669,7 +2792,12 @@ impl EnhancedAIService {
         let mut response = match responseResult {
             Ok(response) => response,
             Err(error) => {
-                turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+                tokenRequest.markStatus(if matches!(error, AiServiceError::RequestCancelled) {
+                    UsageRequestStatus::CANCELLED
+                } else {
+                    UsageRequestStatus::FAILED
+                });
+                turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
                 return Err(error);
             }
         };
@@ -2680,7 +2808,8 @@ impl EnhancedAIService {
         });
 
         if !self.isExecutionContextActive(context) {
-            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+            tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
+            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
             return Ok(false);
         }
 
@@ -2691,7 +2820,8 @@ impl EnhancedAIService {
         }
 
         if !self.isExecutionContextActive(context) {
-            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+            tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
+            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
             return Ok(false);
         }
 
@@ -2705,6 +2835,9 @@ impl EnhancedAIService {
                     if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, context)
                     {
                         return;
+                    }
+                    if !content.is_empty() {
+                        tokenRequest.markFirstOutput();
                     }
                     let _ = responseRevisions.append(&content);
                     chunkCount += 1;
@@ -2741,7 +2874,12 @@ impl EnhancedAIService {
                 }
             })
             .await;
-        let tokens = turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+        if !self.isExecutionContextActive(context) {
+            tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
+        } else if response.terminal_failure().is_some() {
+            tokenRequest.markStatus(UsageRequestStatus::FAILED);
+        }
+        let tokens = turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }
@@ -3042,7 +3180,7 @@ impl EnhancedAIService {
     async fn handleToolInvocation(
         &mut self,
         collector: &SharedAiResponseStream,
-        toolInvocations: Vec<operit_tools::ToolExecutionManager::ToolInvocation>,
+        mut toolInvocations: Vec<operit_tools::ToolExecutionManager::ToolInvocation>,
         context: &mut MessageExecutionContext,
         isSubTask: bool,
         participantName: Option<String>,
@@ -3059,6 +3197,26 @@ impl EnhancedAIService {
             return Err(AiServiceError::RequestFailed(
                 "Tool dispatch requires at least one invocation".to_string(),
             ));
+        }
+
+        let recognitionIntent = if (runtime.hasImageRecognition && !runtime.chatModelHasDirectImage)
+            || (runtime.hasAudioRecognition && !runtime.chatModelHasDirectAudio)
+            || (runtime.hasVideoRecognition && !runtime.chatModelHasDirectVideo)
+        {
+            context.conversationHistory.iter().rev()
+                .find(|turn| turn.kind == PromptTurnKind::USER)
+                .map(|turn| turn.content.as_str())
+        } else {
+            None
+        };
+        for invocation in &mut toolInvocations {
+            configureModelFileRead(
+                &mut invocation.tool,
+                runtime.chatModelHasDirectImage,
+                runtime.chatModelHasDirectAudio,
+                runtime.chatModelHasDirectVideo,
+                recognitionIntent,
+            );
         }
 
         let toolNames = toolInvocations
@@ -3095,10 +3253,6 @@ impl EnhancedAIService {
             return Ok(None);
         }
 
-        let toolExposureMode = match runtime.toolExposureMode {
-            ToolExposureMode::Cli => RuntimeToolExposureMode::CLI,
-            ToolExposureMode::Full => RuntimeToolExposureMode::FULL,
-        };
         let toolBatch = context.awaitExecution(
             ToolExecutionManager::executeInvocations(
                 &toolInvocations,
@@ -3108,7 +3262,6 @@ impl EnhancedAIService {
                 participantId.clone(),
                 context.workspacePath.clone(),
                 context.workspaceFolders.clone(),
-                toolExposureMode,
                 runtime.chatConfiguration.extensionOwner.clone(),
                 runtime.chatConfiguration.executionData.clone(),
             ),
@@ -3229,7 +3382,7 @@ impl EnhancedAIService {
         let turnUsage = self.turnTokenUsage();
         self.invalidateAllExecutionContexts("cancelConversation".to_string());
         self.multi_service_manager.cancelAllStreaming().await;
-        let usageResult = turnUsage
+        turnUsage
             .finishCurrentRequest(self.provider_runtime_context.support()).await;
         self.input_processing_state
             .set_value(InputProcessingState::Idle);
@@ -3241,7 +3394,7 @@ impl EnhancedAIService {
             shared.current_complete_callback_registered = false;
         }
         AppLogger::v_with_level(TAG, "Conversation cancellation complete", operit_util::AppLogger::VERBOSE_LEVEL_2);
-        usageResult
+        Ok(())
     }
 
     pub fn cancelAllToolExecutions(&mut self) {
@@ -3271,6 +3424,11 @@ impl EnhancedAIService {
     #[allow(non_snake_case)]
     pub fn getRequestWindowEstimate(&self) -> Option<i64> {
         self.shared_state().request_window_estimate
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getRequestWindowBreakdown(&self) -> Option<ContextWindowBreakdown> {
+        self.shared_state().request_window_breakdown
     }
 
     #[allow(non_snake_case)]
@@ -3347,16 +3505,22 @@ impl Clone for EnhancedAIService {
             init_scope: self.init_scope.clone(),
             init_mutex: self.init_mutex.clone(),
             conversation_service: self.conversation_service.clone(),
-            file_binding_service: self.file_binding_service.clone(),
             tool_handler: self.tool_handler.clone(),
             input_processing_state: self.input_processing_state.clone(),
             request_window_estimate_flow: self.request_window_estimate_flow.clone(),
+            request_window_breakdown_flow: self.request_window_breakdown_flow.clone(),
             api_preferences: self.api_preferences.clone(),
             tool_processing_scope: self.tool_processing_scope.clone(),
             package_manager: self.package_manager.clone(),
             provider_runtime_context: self.provider_runtime_context.clone(),
             shared_state: self.shared_state.clone(),
         }
+    }
+}
+
+impl std::fmt::Debug for EnhancedAIService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("EnhancedAIService").finish_non_exhaustive()
     }
 }
 
@@ -3392,7 +3556,7 @@ fn apply_finalized_current_user_turn(
 
 /// Resolves proxy wrappers to the concrete tool name shown to users and callbacks.
 fn resolveToolDisplayName(tool: &RuntimeAITool) -> String {
-    if tool.name != "package_proxy" && tool.name != "proxy" {
+    if tool.name != "package_proxy" {
         return tool.name.clone();
     }
     tool.parameters
@@ -3407,7 +3571,7 @@ fn resolveToolDisplayName(tool: &RuntimeAITool) -> String {
 fn buildPackageProxyToolPrompt() -> ToolPrompt {
     ToolPrompt {
         name: "package_proxy".to_string(),
-        description: "Execute an activated package tool and wait up to 20 seconds. Completed calls return business results directly. Running work returns execution_id; collect further output and final results with package_wait instead of re-running the tool. has_more_output or a nonzero pending_execution_count requires further reads.".to_string(),
+        description: "Execute an activated package tool and wait up to 20 seconds. Completed calls return business results directly. Running work returns execution_id. Use package_wait to wait for completion. Read extra output pages only if needed.".to_string(),
         parameters: buildToolParametersJson(&[
             crate::chat::config::SystemToolPrompts::ToolParameterSchema {
                 name: "tool_name".to_string(),
@@ -3551,6 +3715,143 @@ fn serializePromptHookModelParameters(
         .collect()
 }
 
+/// Rebuilds request parameters from a finalize-stage prompt hook result.
+///
+/// Hooks receive every parameter through `serializePromptHookModelParameters`
+/// and return the complete edited list, so this strict round trip replaces
+/// `runtime.modelParameters` for the request and every later tool round.
+fn deserialize_prompt_hook_model_parameters(
+    modelParameters: &[HashMap<String, Value>],
+) -> Result<Vec<ModelParameter<Value>>, String> {
+    fn field<'a>(
+        parameter: &'a HashMap<String, Value>,
+        name: &str,
+    ) -> Result<&'a Value, String> {
+        parameter
+            .get(name)
+            .ok_or_else(|| format!("Prompt-hook model parameter field {name} is missing"))
+    }
+    let text = |parameter: &HashMap<String, Value>, name: &str| -> Result<String, String> {
+        serde_json::from_value(field(parameter, name)?.clone())
+            .map_err(|error| format!("Prompt-hook model parameter field {name}: {error}"))
+    };
+    let value = |parameter: &HashMap<String, Value>, name: &str| -> Result<Value, String> {
+        Ok(field(parameter, name)?.clone())
+    };
+    let flag = |parameter: &HashMap<String, Value>, name: &str| -> Result<bool, String> {
+        serde_json::from_value(field(parameter, name)?.clone())
+            .map_err(|error| format!("Prompt-hook model parameter field {name}: {error}"))
+    };
+    let optional_value =
+        |parameter: &HashMap<String, Value>, name: &str| -> Result<Option<Value>, String> {
+            Ok(match field(parameter, name)? {
+                Value::Null => None,
+                value => Some(value.clone()),
+            })
+        };
+    let mut parsed = Vec::with_capacity(modelParameters.len());
+    for parameter in modelParameters {
+        parsed.push(ModelParameter {
+            id: text(parameter, "id")?,
+            name: text(parameter, "name")?,
+            apiName: text(parameter, "apiName")?,
+            description: text(parameter, "description")?,
+            defaultValue: value(parameter, "defaultValue")?,
+            currentValue: value(parameter, "currentValue")?,
+            isEnabled: flag(parameter, "isEnabled")?,
+            valueType: parse_prompt_hook_parameter_value_type(&text(parameter, "valueType")?)?,
+            minValue: optional_value(parameter, "minValue")?,
+            maxValue: optional_value(parameter, "maxValue")?,
+            category: parse_prompt_hook_parameter_category(&text(parameter, "category")?)?,
+            isCustom: flag(parameter, "isCustom")?,
+        });
+    }
+    Ok(parsed)
+}
+
+/// Maps one serialized parameter value type back to its enum form without accepting unknown names.
+fn parse_prompt_hook_parameter_value_type(value: &str) -> Result<ParameterValueType, String> {
+    match value {
+        "INT" => Ok(ParameterValueType::INT),
+        "FLOAT" => Ok(ParameterValueType::FLOAT),
+        "STRING" => Ok(ParameterValueType::STRING),
+        "BOOLEAN" => Ok(ParameterValueType::BOOLEAN),
+        "OBJECT" => Ok(ParameterValueType::OBJECT),
+        _ => Err(format!(
+            "Prompt-hook model parameter value type is unknown: {value}"
+        )),
+    }
+}
+
+/// Maps one serialized parameter category back to its enum form without accepting unknown names.
+fn parse_prompt_hook_parameter_category(value: &str) -> Result<ParameterCategory, String> {
+    match value {
+        "GENERATION" => Ok(ParameterCategory::GENERATION),
+        "CREATIVITY" => Ok(ParameterCategory::CREATIVITY),
+        "REPETITION" => Ok(ParameterCategory::REPETITION),
+        "OTHER" => Ok(ParameterCategory::OTHER),
+        _ => Err(format!(
+            "Prompt-hook model parameter category is unknown: {value}"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod prompt_hook_model_parameter_tests {
+    use super::{deserialize_prompt_hook_model_parameters, serializePromptHookModelParameters};
+    use operit_model::ModelParameter::{
+        ModelParameter, ParameterCategory, ParameterValueType,
+    };
+    use serde_json::{json, Value};
+
+    fn sample() -> ModelParameter<Value> {
+        ModelParameter {
+            id: "temperature".into(),
+            name: "Temperature".into(),
+            apiName: "temperature".into(),
+            description: "Sampling temperature".into(),
+            defaultValue: Value::from(1.0),
+            currentValue: Value::from(0.7),
+            isEnabled: true,
+            valueType: ParameterValueType::FLOAT,
+            minValue: Some(Value::from(0.0)),
+            maxValue: Some(Value::from(2.0)),
+            category: ParameterCategory::CREATIVITY,
+            isCustom: false,
+        }
+    }
+
+    /// Round-trips every serialized field so hook edits survive the rebuild.
+    #[test]
+    fn model_parameters_round_trip_through_hook_payload() {
+        let temperature = sample();
+        let serialized = serializePromptHookModelParameters(&[temperature.clone()]);
+        let rebuilt = deserialize_prompt_hook_model_parameters(&serialized).unwrap();
+        assert_eq!(rebuilt.len(), 1);
+        assert_eq!(rebuilt[0], temperature);
+    }
+
+    /// Rejects unknown enum names and missing fields instead of silently dropping parameters.
+    #[test]
+    fn model_parameter_rebuild_rejects_unknown_enums_and_missing_fields() {
+        let serialized = serializePromptHookModelParameters(&[sample()]);
+        let mut corrupted = serialized.clone();
+        corrupted[0].insert("valueType".into(), json!("DECIMAL"));
+        assert!(deserialize_prompt_hook_model_parameters(&corrupted).is_err());
+
+        let mut incomplete = serialized;
+        incomplete[0].remove("currentValue");
+        assert!(deserialize_prompt_hook_model_parameters(&incomplete).is_err());
+
+        let mut unbounded = serializePromptHookModelParameters(&[sample()]);
+        unbounded[0].insert("minValue".into(), Value::Null);
+        unbounded[0].insert("maxValue".into(), Value::Null);
+        let rebuilt = deserialize_prompt_hook_model_parameters(&unbounded).unwrap();
+        assert_eq!(rebuilt[0].minValue, None);
+        assert_eq!(rebuilt[0].maxValue, None);
+    }
+}
+
 fn serializePromptHookToolPrompts(toolPrompts: &[ToolPrompt]) -> Vec<HashMap<String, Value>> {
     toolPrompts
         .iter()
@@ -3622,6 +3923,7 @@ fn deserializePromptHookToolPrompts(
 
 /// Filters actual model tools through existing hooks with the same resolved execution descriptor.
 async fn applyToolPromptComposeHooksToAvailableTools(
+    prompt_hooks: &PromptHookRegistry,
     availableTools: Vec<ToolPrompt>,
     chatId: Option<String>,
     functionType: FunctionType,
@@ -3630,13 +3932,12 @@ async fn applyToolPromptComposeHooksToAvailableTools(
     configuration: &ChatConfigurationResult,
     workspacePath: Option<String>,
     workspaceFolders: Vec<String>,
-    exposureMode: &ToolExposureMode,
 ) -> Result<Vec<ToolPrompt>, AiServiceError> {
     let toolContext = toolRuntimeContextForConfiguration(
-        configuration, chatId.clone(), workspacePath, workspaceFolders, exposureMode,
+        configuration, chatId.clone(), workspacePath, workspaceFolders,
     )?;
     let hookContext = ToolExecutionManager::scopeToolRuntimeContext(toolContext,
-        PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
+        prompt_hooks.dispatchToolPromptComposeHooks(PromptHookContext {
         stage: "filter_tool_call_tools".to_string(),
         chat_id: chatId.clone(),
         function_type: Some(function_type_name(&functionType).to_string()),
@@ -3658,13 +3959,68 @@ async fn applyToolPromptComposeHooksToAvailableTools(
     deserializePromptHookToolPrompts(hookContext.available_tools)
 }
 
+/// Supplies model-only media policy from this turn without changing direct plugin SDK calls.
+fn configureModelFileRead(
+    tool: &mut RuntimeAITool,
+    directImage: bool,
+    directAudio: bool,
+    directVideo: bool,
+    recognitionIntent: Option<&str>,
+) {
+    if tool.name != "read_file" { return; }
+    tool.parameters.retain(|parameter| !matches!(parameter.name.as_str(),
+        "direct_image" | "direct_audio" | "direct_video" | "intent"));
+    for (name, value) in [
+        ("direct_image", directImage), ("direct_audio", directAudio), ("direct_video", directVideo),
+    ] {
+        tool.parameters.push(operit_tools::ToolExecutionManager::ToolParameter {
+            name: name.into(), value: value.to_string(),
+        });
+    }
+    if let Some(intent) = recognitionIntent {
+        tool.parameters.push(operit_tools::ToolExecutionManager::ToolParameter {
+            name: "intent".into(), value: intent.into(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod model_file_read_tests {
+    use super::*;
+    use operit_tools::ToolExecutionManager::ToolParameter;
+
+    /// Uses captured model capabilities while keeping SDK full/part reads unchanged.
+    #[test]
+    fn configures_model_media_without_changing_plugin_reads() {
+        for name in ["read_file", "read_file_full", "read_file_part"] {
+            let mut tool = RuntimeAITool { name: name.into(), parameters: vec![
+                ToolParameter { name: "path".into(), value: "image.png".into() },
+                ToolParameter { name: "direct_image".into(), value: "false".into() },
+                ToolParameter { name: "intent".into(), value: "old".into() },
+            ] };
+            let before = tool.clone();
+            configureModelFileRead(&mut tool, true, false, false, Some("current question"));
+            if name == "read_file" {
+                let values = tool.parameters.iter().map(|p| (p.name.as_str(), p.value.as_str())).collect::<std::collections::BTreeMap<_, _>>();
+                assert_eq!(values["direct_image"], "true");
+                assert_eq!(values["direct_audio"], "false");
+                assert_eq!(values["intent"], "current question");
+                assert_eq!(tool.parameters.len(), 5);
+            } else {
+                assert_eq!(tool, before);
+            }
+        }
+    }
+
+
+}
+
 /// Constructs the native-authenticated tool snapshot from this turn's already-resolved configuration.
 fn toolRuntimeContextForConfiguration(
     configuration: &ChatConfigurationResult,
     chatId: Option<String>,
     workspacePath: Option<String>,
     workspaceFolders: Vec<String>,
-    exposureMode: &ToolExposureMode,
 ) -> Result<ToolRuntimeContext, AiServiceError> {
     configuration.validate().map_err(AiServiceError::RequestFailed)?;
     let context = ToolRuntimeContext {
@@ -3673,10 +4029,6 @@ fn toolRuntimeContextForConfiguration(
         callerParticipantId: Some(configuration.profile.id.clone()),
         workspacePath,
         workspaceFolders,
-        toolExposureMode: match exposureMode {
-            ToolExposureMode::Cli => RuntimeToolExposureMode::CLI,
-            ToolExposureMode::Full => RuntimeToolExposureMode::FULL,
-        },
         extensionOwner: configuration.extensionOwner.clone(),
         executionData: configuration.executionData.clone(),
     };
@@ -3728,6 +4080,32 @@ fn value_to_btree_map(source: HashMap<String, Value>) -> BTreeMap<String, String
         .collect()
 }
 
+/// Projects persisted device-owned folders into one consistent local prompt namespace.
+fn normalize_workspace_prompt_paths(
+    primary: Option<&str>, folders: &[String], local_node_id: Option<&str>,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let normalize = |path: &str| operit_vfs::VfsPath::addressOnNode(path, local_node_id);
+    let primary = primary.filter(|path| !path.trim().is_empty()).map(normalize).transpose()?;
+    let normalized_folders = folders.iter().filter(|path| !path.trim().is_empty())
+        .map(|path| normalize(path)).collect::<Result<Vec<_>, _>>()?;
+    let normalized_folders = workspace_prompt_directories(None, &normalized_folders)
+        .into_iter().map(str::to_string).collect();
+    Ok((primary, normalized_folders))
+}
+
+/// Deduplicates local VFS aliases while preserving distinct remote device addresses.
+fn workspace_prompt_directories<'a>(primary: Option<&'a str>, folders: &'a [String]) -> Vec<&'a str> {
+    let mut directories: Vec<&str> = Vec::new();
+    for path in primary.into_iter().chain(folders.iter().map(String::as_str)).filter(|path| !path.trim().is_empty()) {
+        if directories.iter().any(|existing| *existing == path
+            || operit_vfs::VfsPath::relativeFileToolPath(existing, path).is_ok_and(|relative| relative == ".")) {
+            continue;
+        }
+        directories.push(path);
+    }
+    directories
+}
+
 /// Resolves the primary root and every mounted folder without searching for directories.
 /// Uses the exact same Host resolver as terminal execution. Prompt composition
 /// has no platform policy and never turns a physical root into a guest path.
@@ -3745,10 +4123,7 @@ fn resolve_terminal_path_mappings(
             terminal: "Host".into(), terminal_type: String::new(), vfs_path: path.into(), path: Err(error.to_string()),
         }).collect(),
     };
-    let mut directories = BTreeSet::new();
-    let directories = primary.into_iter().chain(folders.iter().map(String::as_str))
-        .filter(|path| !path.trim().is_empty() && directories.insert(path.to_string()))
-        .collect::<Vec<_>>();
+    let directories = workspace_prompt_directories(primary, folders);
     let resolve_host = |path: &str| {
         filesystem.ok_or_else(|| operit_host_api::HostError::new("File path mapping is unavailable"))?
             .terminalDirectory(host, path)
@@ -3764,8 +4139,11 @@ fn resolve_terminal_path_mappings(
     kinds.into_iter().flat_map(|kind| directories.iter().map(|path| {
         TerminalPathMapping {
             terminal: kind.terminal.clone(), terminal_type: kind.terminalType.clone(), vfs_path: (*path).into(),
-            path: host.resolveWorkingDirectory(&kind.terminal, &kind.terminalType, path, &resolve_host)
-                .map_err(|error| error.to_string()),
+            path: match operit_vfs::VfsPath::splitNodePath(path) {
+                Some((owner, _)) => Err(format!("Directory belongs to device '{owner}'; use switch_core before running terminal commands there")),
+                None => host.resolveWorkingDirectory(&kind.terminal, &kind.terminalType, path, &resolve_host)
+                    .map_err(|error| error.to_string()),
+            },
         }
     }).collect::<Vec<_>>()).collect()
 }
@@ -3775,14 +4153,8 @@ fn resolve_workspace_path_mappings(
     workspace_path: Option<&str>,
     workspace_folders: &[String],
 ) -> Vec<WorkspacePathMapping> {
-    let mut seen = BTreeSet::new();
-    workspace_path
-        .into_iter()
-        .chain(workspace_folders.iter().map(String::as_str))
-        .filter(|path| !path.trim().is_empty())
+    workspace_prompt_directories(workspace_path, workspace_folders).into_iter()
         .filter_map(|path| filesystem.validatePath(path, "workspace").ok().and_then(|_| operit_vfs::VfsPath::canonicalizeVfsPath(path).ok()))
-
-        .filter(|path| seen.insert(path.clone()))
         .map(|vfsPath| WorkspacePathMapping { vfsPath })
         .collect()
 }
@@ -3945,11 +4317,15 @@ mod estimate_hook_tests {
     async fn independent_estimates_run_only_their_own_hook_families() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let probe = Arc::new(Probe { events: events.clone() });
-        PromptHookRegistry::registerPromptHistoryHook(probe.clone());
-        PromptHookRegistry::registerPromptEstimateHistoryHook(probe.clone());
-        PromptHookRegistry::registerPromptFinalizeHook(probe.clone());
-        PromptHookRegistry::registerPromptEstimateFinalizeHook(probe);
-        let dispatcher = RuntimePromptHistoryHooks { purpose: PromptPreparationPurpose::Estimate };
+        let prompt_hooks = Arc::new(PromptHookRegistry::new());
+        prompt_hooks.registerPromptHistoryHook(probe.clone());
+        prompt_hooks.registerPromptEstimateHistoryHook(probe.clone());
+        prompt_hooks.registerPromptFinalizeHook(probe.clone());
+        prompt_hooks.registerPromptEstimateFinalizeHook(probe);
+        let dispatcher = RuntimePromptHistoryHooks {
+            purpose: PromptPreparationPurpose::Estimate,
+            prompt_hooks: prompt_hooks.clone(),
+        };
         let mut history = HistoryHookContext {
             stage: "before_prepare_history".into(), chat_id: Some("estimate-routing-test".into()),
             prompt_function_type: "CHAT".into(), processed_input: "question".into(),
@@ -3963,7 +4339,7 @@ mod estimate_hook_tests {
             chat_id: history.chat_id, prepared_history: history.prepared_history,
             processed_input: Some(history.processed_input), ..Default::default()
         };
-        let finalized = finalize_estimate_prompt(context.clone()).await.unwrap();
+        let finalized = finalize_estimate_prompt(context.clone(), &prompt_hooks).await.unwrap();
         assert_eq!(finalized.prepared_history.len(), 4);
         assert_eq!(*events.lock().unwrap(), [
             "estimate-history:before_prepare_history", "estimate-history:after_prepare_history",
@@ -3971,11 +4347,7 @@ mod estimate_hook_tests {
         ]);
         let mut failing = context;
         failing.metadata.insert("fail".into(), json!(true));
-        assert_eq!(finalize_estimate_prompt(failing).await.err().as_deref(), Some("estimate hook failed"));
-        PromptHookRegistry::unregisterPromptHistoryHook("estimate-routing-test-send-history");
-        PromptHookRegistry::unregisterPromptEstimateHistoryHook("estimate-routing-test-estimate-history");
-        PromptHookRegistry::unregisterPromptFinalizeHook("estimate-routing-test-send-finalize");
-        PromptHookRegistry::unregisterPromptEstimateFinalizeHook("estimate-routing-test-estimate-finalize");
+        assert_eq!(finalize_estimate_prompt(failing, &prompt_hooks).await.err().as_deref(), Some("estimate hook failed"));
     }
 
     /// Lets explicit clearing replace an existing current turn without adding a blank synthetic turn.
@@ -3991,7 +4363,7 @@ mod estimate_hook_tests {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod workspace_path_tests {
-    use super::resolve_workspace_path_mappings;
+    use super::{normalize_workspace_prompt_paths, resolve_workspace_path_mappings, workspace_prompt_directories};
     use operit_vfs::VisualFileSystem::VisualFileSystem;
 
     /// Keeps prompt workspace identities portable across backend roots and workspace switches.
@@ -4009,6 +4381,70 @@ mod workspace_path_tests {
             ["/operitapp/workspaces/main", "/operitapp/workspaces/other"]);
         let next = resolve_workspace_path_mappings(&files, Some("/operitapp/workspaces/next"), &[]);
         assert_eq!(next[0].vfsPath, "/operitapp/workspaces/next");
+        assert_eq!(workspace_prompt_directories(Some("/operitapp/workspaces/main"), &[
+            "/app/workspaces/main/".into(), "core-remote://operitapp/workspaces/main".into(),
+            "core-other://operitapp/workspaces/main".into(),
+        ]), ["/operitapp/workspaces/main", "core-remote://operitapp/workspaces/main", "core-other://operitapp/workspaces/main"]);
+    }
+
+    /// Reproduces a local primary paired with qualified folder records through the real VFS.
+    #[tokio::test(flavor = "current_thread")]
+    async fn qualified_local_folders_share_the_primary_prompt_namespace() {
+        use crate::chat::config::SystemPromptConfig::{SystemPromptConfig, SystemPromptOptions, TerminalPathMapping};
+        use operit_host_api::FileSource;
+        let root = std::env::temp_dir().join("Operit qualified workspace paths");
+        let files = VisualFileSystem::builtinOnly(
+            std::sync::Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new()),
+            root.join("runtime"), root.join("workspaces"),
+        );
+        let (primary, folders) = normalize_workspace_prompt_paths(Some("/operitapp/workspaces/main"), &[
+            "core-local://operitapp/workspaces/main".into(),
+            "/operitapp/workspaces/main/".into(),
+            "core-local://operitapp/workspaces/library".into(),
+        ], Some("core-local")).unwrap();
+        assert_eq!(folders, ["/operitapp/workspaces/main", "/operitapp/workspaces/library"]);
+        let mappings = resolve_workspace_path_mappings(&files, primary.as_deref(), &folders);
+        assert_eq!(mappings.len(), 2, "qualified local folders must not disappear from file mappings");
+        let terminal_path_mappings: Vec<TerminalPathMapping> = mappings.iter().map(|mapping| TerminalPathMapping {
+            terminal: "native".into(), terminal_type: "shell".into(), vfs_path: mapping.vfsPath.clone(),
+            path: files.file(&mapping.vfsPath).unwrap().nativePath().map_err(|error| error.to_string()),
+        }).collect();
+        for use_english in [false, true] {
+            let promptHooks = std::sync::Arc::new(crate::chat::hooks::PromptHookRegistry::PromptHookRegistry::new());
+            let prompt = SystemPromptConfig::getSystemPrompt(&promptHooks, SystemPromptOptions {
+                workspace_path: primary.clone(), workspace_folders: folders.clone(),
+                workspace_path_mappings: mappings.clone(), terminal_path_mappings: terminal_path_mappings.clone(),
+                use_english, ..Default::default()
+            }).await.unwrap();
+            assert_eq!(prompt.matches("`native/shell`: `.`").count(), 1);
+            assert!(prompt.contains("../library"));
+            assert!(!prompt.contains("core-local:"));
+            assert!(!prompt.contains("Invalid VFS path"));
+        }
+    }
+
+    #[test]
+    fn explicit_node_addresses_are_not_reinterpreted_as_local_files() {
+        let (primary, folders) = normalize_workspace_prompt_paths(
+            Some("core-source://operitapp/workspaces/main"),
+            &["core-source://operitapp/workspaces/main".into(), "core-source://virtual/local/project".into()],
+            Some("core-target")).unwrap();
+        assert_eq!(primary.as_deref(), Some("core-source://operitapp/workspaces/main"));
+        assert_eq!(folders, ["core-source://operitapp/workspaces/main", "core-source://virtual/local/project"]);
+    }
+
+    /// Keeps other devices qualified and requires an explicit identity before stripping any owner.
+    #[test]
+    fn workspace_ownership_is_not_inferred_from_path_syntax() {
+        let remote = "core-remote://virtual/local/library";
+        let (primary, folders) = normalize_workspace_prompt_paths(Some("core-local://operitapp/workspaces/main"), &[
+            remote.into(), "core-local://operitapp/workspaces/main".into(),
+        ], Some("core-local")).unwrap();
+        assert_eq!(primary.as_deref(), Some("/operitapp/workspaces/main"));
+        assert_eq!(folders[0], remote);
+        assert_eq!(normalize_workspace_prompt_paths(None, &[remote.into()], None).unwrap().1, [remote]);
+        let (primary, _) = normalize_workspace_prompt_paths(Some(remote), &[], Some("core-local")).unwrap();
+        assert_eq!(primary.as_deref(), Some(remote));
     }
 }
 #[cfg(test)]
@@ -4407,5 +4843,215 @@ mod package_proxy_json_tests {
         assert_eq!(parameter.r#type, "object");
         assert!(parameter.description.contains("JSON"));
         assert!(!parameter.description.contains("YAML"));
+    }
+}
+
+/// Computes category token breakdown across system prompt, tools, files, tool results, and conversation.
+pub fn calculate_context_window_breakdown(
+    prepared_history: &[PromptTurn],
+    available_tools: &[ToolPrompt],
+    total_window_size: i64,
+) -> Option<ContextWindowBreakdown> {
+    if total_window_size <= 0 {
+        return None;
+    }
+    let mut raw_system = 0i64;
+    let mut raw_tools = if available_tools.is_empty() {
+        0
+    } else {
+        let tools_json = StructuredToolCallBridge::buildToolsArray(Some(available_tools)).to_string();
+        ChatUtils::estimate_token_count(&tools_json)
+    };
+    let mut raw_files = 0i64;
+    let mut raw_tool_results = 0i64;
+    let mut raw_conversation = 0i64;
+
+    for turn in prepared_history {
+        match turn.kind {
+            PromptTurnKind::SYSTEM => {
+                raw_system += ChatUtils::estimate_token_count(&turn.content);
+            }
+            PromptTurnKind::TOOL_CALL => {
+                raw_tools += ChatUtils::estimate_token_count(&turn.content);
+            }
+            PromptTurnKind::TOOL_RESULT => {
+                raw_tool_results += ChatUtils::estimate_token_count(&turn.content);
+            }
+            PromptTurnKind::ASSISTANT | PromptTurnKind::SUMMARY => {
+                raw_conversation += ChatUtils::estimate_token_count(&turn.content);
+            }
+            PromptTurnKind::USER => {
+                let (file_tokens, text_tokens) =
+                    estimate_user_turn_file_and_text_tokens(&turn.content);
+                raw_files += file_tokens;
+                raw_conversation += text_tokens;
+            }
+        }
+    }
+
+    let raw = [
+        raw_system,
+        raw_tools,
+        raw_files,
+        raw_tool_results,
+        raw_conversation,
+    ];
+    if raw.iter().all(|&value| value <= 0) {
+        return None;
+    }
+    let allocated = distribute_tokens_proportionally(raw, total_window_size);
+    Some(ContextWindowBreakdown {
+        systemPromptTokens: allocated[0],
+        toolTokens: allocated[1],
+        fileTokens: allocated[2],
+        toolResultTokens: allocated[3],
+        conversationTokens: allocated[4],
+    })
+}
+
+fn estimate_user_turn_file_and_text_tokens(content: &str) -> (i64, i64) {
+    let mut ranges = ChatMarkupRegex::attachment_ranges(content);
+    ranges.extend(ChatMarkupRegex::workspace_attachment_ranges(content));
+    if ranges.is_empty() {
+        return (0, ChatUtils::estimate_token_count(content));
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if start >= end {
+            continue;
+        }
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    if merged.is_empty() {
+        return (0, ChatUtils::estimate_token_count(content));
+    }
+    let mut file_tokens = 0i64;
+    let mut remainder = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    for (start, end) in merged {
+        if cursor < start {
+            remainder.push_str(&content[cursor..start]);
+        }
+        file_tokens += ChatUtils::estimate_token_count(&content[start..end]);
+        cursor = end;
+    }
+    if cursor < content.len() {
+        remainder.push_str(&content[cursor..]);
+    }
+    let trimmed_remainder = remainder.trim();
+    let text_tokens = if trimmed_remainder.is_empty() {
+        0
+    } else {
+        ChatUtils::estimate_token_count(trimmed_remainder)
+    };
+    (file_tokens, text_tokens)
+}
+
+fn distribute_tokens_proportionally<const N: usize>(raw: [i64; N], total: i64) -> [i64; N] {
+    let clean = raw.map(|value| value.max(0));
+    let raw_sum: i128 = clean.iter().map(|&value| i128::from(value)).sum();
+    if raw_sum <= 0 || total <= 0 {
+        return [0; N];
+    }
+    let total_i128 = i128::from(total);
+    let mut allocated = [0i64; N];
+    let mut remainders = [(-1i128, 0usize); N];
+    let mut assigned = 0i128;
+    for (index, &value) in clean.iter().enumerate() {
+        if value == 0 {
+            remainders[index] = (-1, index);
+            continue;
+        }
+        let numerator = i128::from(value) * total_i128;
+        let base = numerator / raw_sum;
+        allocated[index] = base as i64;
+        assigned += base;
+        remainders[index] = (numerator % raw_sum, index);
+    }
+    let mut leftover = (total_i128 - assigned) as usize;
+    remainders.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    for (remainder, index) in remainders {
+        if leftover == 0 {
+            break;
+        }
+        if remainder < 0 {
+            continue;
+        }
+        allocated[index] += 1;
+        leftover -= 1;
+    }
+    allocated
+}
+
+#[cfg(test)]
+mod context_window_breakdown_tests {
+    use super::calculate_context_window_breakdown;
+    use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
+    use operit_model::ToolPrompt::ToolPrompt;
+
+    #[test]
+    fn splits_all_five_categories_and_conserves_total_tokens() {
+        let history = vec![
+            PromptTurn::new(
+                PromptTurnKind::SYSTEM,
+                "You are an autonomous systems engineer working carefully.",
+            ),
+            PromptTurn::new(
+                PromptTurnKind::USER,
+                "Please review this config <attachment id=\"a\" filename=\"cfg.json\" type=\"application/json\">{\"port\":8080,\"tls\":true}</attachment> <workspace_attachment>/workspace/app</workspace_attachment>",
+            ),
+            PromptTurn::new(
+                PromptTurnKind::TOOL_CALL,
+                "<tool name=\"read_file\"><param name=\"path\">cfg.json</param></tool>",
+            ),
+            PromptTurn::new(
+                PromptTurnKind::TOOL_RESULT,
+                "<tool_result name=\"read_file\" status=\"success\">{\"port\":8080}</tool_result>",
+            ),
+            PromptTurn::new(
+                PromptTurnKind::ASSISTANT,
+                "Configuration verified cleanly.",
+            ),
+        ];
+        let tools = vec![ToolPrompt::new(
+            "read_file".to_string(),
+            "Reads a UTF-8 file from the workspace.".to_string(),
+        )];
+        let breakdown = calculate_context_window_breakdown(&history, &tools, 1200)
+            .expect("breakdown should be computed when turns or tools exist");
+        assert!(breakdown.systemPromptTokens > 0);
+        assert!(breakdown.toolTokens > 0);
+        assert!(breakdown.fileTokens > 0);
+        assert!(breakdown.toolResultTokens > 0);
+        assert!(breakdown.conversationTokens > 0);
+        assert_eq!(
+            breakdown.systemPromptTokens
+                + breakdown.toolTokens
+                + breakdown.fileTokens
+                + breakdown.toolResultTokens
+                + breakdown.conversationTokens,
+            1200
+        );
+    }
+
+    #[test]
+    fn zero_window_or_empty_categories_return_none_without_inventing_buckets() {
+        let history = vec![PromptTurn::new(PromptTurnKind::USER, "Hello world")];
+        assert!(calculate_context_window_breakdown(&history, &[], 0).is_none());
+        assert!(calculate_context_window_breakdown(&[], &[], 500).is_none());
+        let text_only = calculate_context_window_breakdown(&history, &[], 50)
+            .expect("single user turn should produce conversation breakdown");
+        assert_eq!(text_only.systemPromptTokens, 0);
+        assert_eq!(text_only.toolTokens, 0);
+        assert_eq!(text_only.fileTokens, 0);
+        assert_eq!(text_only.toolResultTokens, 0);
+        assert_eq!(text_only.conversationTokens, 50);
     }
 }

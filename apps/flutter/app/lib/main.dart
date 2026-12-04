@@ -11,6 +11,7 @@ import 'package:operit_ui/operit_ui.dart'
     show prepareLiquidGlass, OperitDesignCaptureScope;
 
 import 'core/application/CoreApplicationService.dart';
+import 'core/application/OperitBuildIdentity.dart';
 import 'core/bridge/PlatformCoreProxy.dart';
 import 'ui/rescue/DataRescueApp.dart';
 import 'core/errors/UnhandledErrorReporter.dart';
@@ -153,10 +154,11 @@ void main(List<String> arguments) async {
                   if (!clientOnly) {
                     await OperitKeepAlive.instance.initialize(
                       const KeepAliveOptions(
-                        applicationName: 'Operit2',
+                        applicationName: operitAppDisplayName,
                         androidServiceClassName: 'app.operit.OperitCoreService',
-                        openLabel: '打开 Operit2',
-                        exitLabel: '退出 Operit2',
+                        openLabel: '打开 $operitAppDisplayName',
+                        exitKeepCoreLabel: '仅保留内核退出',
+                        exitLabel: '退出 $operitAppDisplayName',
                       ),
                     );
                   }
@@ -269,7 +271,7 @@ void _installClientLogHooks() {
 
   FlutterError.onError = (FlutterErrorDetails details) {
     ClientLogger.e(
-      details.exceptionAsString(),
+      details.toString(),
       tag: 'FlutterFramework',
       error: details.exception,
       stackTrace: details.stack,

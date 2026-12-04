@@ -20,6 +20,8 @@ const sampleCode =
 
 class QrBridge extends DeviceBridge {
   bool failCode = false;
+  String code = sampleCode;
+  int version = 2;
   Completer<Uint8List>? inspection;
   String? pairingFailure;
   @override
@@ -27,50 +29,45 @@ class QrBridge extends DeviceBridge {
     if (request.methodName == 'peerConnectionCode') {
       calls.add(request.methodName);
       if (failCode) throw StateError('Listener unavailable');
-      return encodeCoreLink([0, sampleCode]);
+      return encodeCoreLink({'Ok': code});
+    }
+    if (request.methodName == 'relayServer') {
+      return encodeCoreLink({'Ok': 'wss://relay.example.com'});
     }
     if (request.methodName == 'inspectPeerConnectionCode') {
       calls.add(request.methodName);
       if (inspection != null) return inspection!.future;
-      if ((request.args as Map)['code'] != sampleCode) {
+      if ((request.args as Map)['code'] != code) {
         throw StateError('INVALID_CONNECTION_CODE');
       }
-      return encodeCoreLink([
-        0,
-        {
-          'version': 2,
+      return encodeCoreLink({'Ok': {
+          'version': version,
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'addresses': ['http://192.168.1.5:37195'],
-        },
-      ]);
+        }});
     }
     if (request.methodName == 'startPairingFromCode') {
       calls.add(request.methodName);
       pairingArgs = Map<String, Object?>.from(request.args as Map);
+      if (pairingResponse != null) return pairingResponse!.future;
       if (pairingFailure != null) throw StateError(pairingFailure!);
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'inbound': false,
           'outbound': true,
-        },
-      ]);
+        }});
     }
     if (request.methodName == 'finishPairing') {
       calls.add(request.methodName);
       finishArgs = Map<String, Object?>.from(request.args as Map);
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'inbound': false,
           'outbound': true,
-        },
-      ]);
+        }});
     }
     return super.callBytes(request);
   }
@@ -194,6 +191,56 @@ void main() {
     return camera;
   }
 
+  /// Relay and LAN QR invitations share the same device confirmation flow.
+  testWidgets(
+    'relay QR confirms the scanned device without service configuration',
+    (tester) async {
+      final camera = installCamera();
+      final bridge = QrBridge()
+        ..code = 'operit://connect/v3/test-invitation'
+        ..version = 3;
+      String? result;
+      await mount(
+        tester,
+        bridge,
+        platform: TargetPlatform.iOS,
+        onResult: (code) => result = code,
+      );
+      camera.captures.add(
+        BarcodeCapture(barcodes: [Barcode(rawValue: bridge.code)]),
+      );
+      await tester.pumpAndSettle();
+      expect(result, isNull);
+      expect(find.text('Mac'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.text('确认加入'));
+      await tester.pumpAndSettle();
+      expect(result, bridge.code);
+      expect(find.byType(PeerQrCodeDialog), findsNothing);
+      expect(
+        bridge.calls.where((call) => call == 'inspectPeerConnectionCode'),
+        hasLength(1),
+      );
+      await close(tester, bridge);
+    },
+  );
+
+  /// QR sharing never adds a second relay settings or manual invitation form.
+  testWidgets('relay QR displays only the shared invitation controls', (
+    tester,
+  ) async {
+    final bridge = QrBridge()
+      ..code = 'operit://connect/v3/test-invitation'
+      ..version = 3;
+    await mount(tester, bridge, mode: PeerQrMode.show);
+    expect(find.text('ABCD-EFGH-JKMN'), findsNothing);
+    expect(find.text('wss://relay.example.com'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(bridge.calls, ['peerConnectionCode']);
+    expect(find.byType(QrImageView), findsOneWidget);
+    await close(tester, bridge);
+  });
+
   testWidgets('iOS camera scans a QR code and requires confirmation', (
     tester,
   ) async {
@@ -286,10 +333,11 @@ void main() {
       String? result;
       await mount(tester, bridge, onResult: (code) => result = code);
       await inspect(tester, 'https://unrelated.example');
-      expect(find.textContaining('INVALID_CONNECTION_CODE'), findsOneWidget);
+      final l10n = AppLocalizations.of(tester.element(find.byType(PeerQrCodeDialog)))!;
+      expect(find.text(l10n.peerInvalidConnectionCode), findsOneWidget);
       await inspect(tester, sampleCode);
       expect(find.text('Mac'), findsOneWidget);
-      expect(find.textContaining('INVALID_CONNECTION_CODE'), findsNothing);
+      expect(find.text(l10n.peerInvalidConnectionCode), findsNothing);
       expect(result, isNull);
       expect(bridge.calls, isNot(contains('startPairingFromCode')));
       await tester.tap(find.text('确认加入'));
@@ -383,7 +431,7 @@ void main() {
       expect(find.text('完成连接'), findsNothing);
       expect(find.byType(TextField), findsNothing);
       expect(bridge.calls, contains('requestDeviceSpaceJoin'));
-      discovery.complete(encodeCoreLink([0, <Object?>[]]));
+      discovery.complete(encodeCoreLink({'Ok': <Object?>[]}));
       await tester.pumpAndSettle();
       await close(tester, bridge);
     },
@@ -405,6 +453,35 @@ void main() {
   );
 
   testWidgets(
+    'QR pairing timeout displays localized guidance from the native error code',
+    (tester) async {
+      final bridge = QrBridge()
+        ..pairingResponse = (Completer<Uint8List>()
+          ..complete(
+            encodeCoreLink({'Err': {'code': 'PAIRING_TIMEOUT', 'message': 'No address in the connection code could be paired', 'details': [
+                [
+                  'http://192.168.1.5:37195',
+                  {
+                    'code': 'PEER_CONNECT_TIMEOUT',
+                    'message': 'Peer connection timed out',
+                  },
+                ],
+              ], 'location': null, 'backtrace': null}}),
+          ));
+      await mountDevicePicker(tester, bridge);
+      final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
+      expect(
+        find.text(AppLocalizations.of(context)!.peerPairTimeoutHint),
+        findsOneWidget,
+      );
+      expect(find.textContaining('PAIRING_TIMEOUT:'), findsOneWidget);
+      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
+      expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
+      await close(tester, bridge);
+    },
+  );
+
+  testWidgets(
     'a late discovery response cannot overwrite the QR pairing failure',
     (tester) async {
       final discovery = Completer<Uint8List>();
@@ -413,7 +490,7 @@ void main() {
         ..pairingFailure = 'QR endpoint unavailable';
       await mountDevicePicker(tester, bridge);
       expect(find.textContaining('QR endpoint unavailable'), findsOneWidget);
-      discovery.complete(encodeCoreLink([0, <Object?>[]]));
+      discovery.complete(encodeCoreLink({'Ok': <Object?>[]}));
       await tester.pumpAndSettle();
       expect(find.textContaining('QR endpoint unavailable'), findsOneWidget);
       await close(tester, bridge);

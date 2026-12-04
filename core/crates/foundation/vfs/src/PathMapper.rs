@@ -125,7 +125,7 @@ impl PathMapper {
     /// Returns the VFS root containing all runtime workspaces.
     #[allow(non_snake_case)]
     pub fn workspaceCollectionPath() -> &'static str {
-        "/operitapp/workspaces"
+        operit_host_contract::RuntimeStorageLayout::VFS_WORKSPACE_ROOT
     }
 
     /// Builds a VFS path for a workspace id under the workspace collection root.
@@ -150,7 +150,7 @@ impl PathMapper {
     pub fn runtimeDataPath(storagePath: &str) -> Result<String, String> {
         let relative = storagePath.strip_prefix(RUNTIME_ROOT_PATH_PREFIX)
             .ok_or("Runtime storage paths must belong to runtime/")?;
-        Self::joinVfsPath("/operitapp/data", relative)
+        Self::joinVfsPath(operit_host_contract::RuntimeStorageLayout::VFS_RUNTIME_ROOT, relative)
     }
 
     /// Converts legacy shared-storage aliases into identity-owned plugin storage paths.
@@ -508,7 +508,11 @@ impl PathMapper {
                     physicalPath: physicalPathString(joinUnixPhysical("/data", rest)),
                 })
             }
-            _ => Err(format!("Unknown VFS root: {normalizedPath}")),
+            _ => {
+                let entries = self.virtualDirectoryEntries("/")?.unwrap_or_default();
+                let roots = entries.iter().map(|entry| format!("/{}", entry.name)).collect::<Vec<_>>().join(", ");
+                Err(format!("Unknown VFS root: {normalizedPath}. Available roots: {roots}. List these directories to discover valid paths; /operitapp contains data, workspaces and outputs."))
+            },
         }
     }
 
@@ -1114,6 +1118,15 @@ mod tests {
         }
         assert!(PathMapper::nativePathToVfsForHost("/app", HostFileSystemRoots::Windows).is_err());
         assert!(PathMapper::nativePathToVfsForHost("/app", HostFileSystemRoots::Browser).is_err());
+    }
+
+    /// Explicit virtual ingress must not guess a native interpretation for an unknown root.
+    #[test]
+    fn unknownRootSuggestsDiscoverableVfsDirectories() {
+        let error = mapper().resolve("/app/results.txt").unwrap_err();
+        assert!(error.contains("Unknown VFS root: /app/results.txt"));
+        assert!(error.contains("/operitapp"));
+        assert!(error.contains("workspaces"));
     }
 
     /// Explicit virtual ingress must not guess a native interpretation for an unknown root.

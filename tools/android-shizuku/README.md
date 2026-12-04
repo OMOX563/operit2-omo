@@ -22,6 +22,12 @@ Android 17 user enumeration; owner-only Binder publication;
 in-app activation and saved ADB credentials. Reboot recovery reactivates a service;
 it cannot preserve a process across power loss or bypass Android's ADB policy.
 
+ADB pairing and activation use the bundled Conscrypt 2.10.0 provider, selected
+explicitly for the ADB TLS context without global provider registration. Pairing
+exports TLS key material through `org.conscrypt.Conscrypt`; it does not call the
+system's hidden `com.android.org.conscrypt` API. The provider and key exporter must
+come from the same Conscrypt distribution. Its license ships in Android assets.
+
 Root activation leaves the application's memory cgroup, sets supplementary groups,
 GID/UID 2000 and the shell SELinux context before starting ART. Identity or cgroup
 transition failures reject activation. The supervisor closes inherited descriptors,
@@ -33,7 +39,10 @@ independent manager manifest, publishing plugin or separate APK build. The app's
 management UI and lifecycle components are grouped under `app.operit.shizuku`.
 Standalone-manager app lists, third-party authorization/configuration storage,
 legacy client protocol handling and the unused rish CLI/native library are removed.
-Operit's existing UserService/JNI terminal transport executes commands.
+The library retains its UserService implementation for compatibility, but Operit does
+not bind it. Interactive terminals launch directly with `IShizukuService.newProcess`
+and publish a nonce-bound Binder to the owning app provider. One-shot commands also
+use the direct process API. Neither path calls the external manager provider.
 
 The native Host setup screen supports Root, Android 11+ local ADB pairing/connection,
 computer ADB activation and direct external authorization cards. Recovery is enabled

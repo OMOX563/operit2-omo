@@ -23,6 +23,10 @@
       }
     }
   },
+  "settingsModelProviderAccounts": "Accounts",
+  "settingsModelProviderAccountsHint": "One key per account. Requests rotate over the enabled accounts.",
+  "settingsModelPoolStopUsing": "Stop using this key",
+  "settingsModelPoolUseToo": "Use this key too",
   "terminalBuiltinMacSandbox": "macOS sandbox {interpreter} terminal",
   "@terminalBuiltinMacSandbox": {
     "placeholders": {
@@ -49,7 +53,20 @@
   "terminalProfileAdd": "Add terminal profile",
   "terminalProfileEdit": "Edit terminal profile",
   "terminalProfileDelete": "Delete terminal profile",
-  "terminalProfileDeleteDescription": "This profile will no longer be available for new terminals. Running sessions stay open. Select another default before deleting the default profile.",
+  "terminalProfileDeleteDescription": "Only the launch profile will be removed. The Linux system and its files are kept, so this does not free their disk space. Running sessions stay open. Select another default before deleting the default profile.",
+  "terminalDistributionStorageTitle": "Installed Linux distributions",
+  "terminalDistributionStorageDescription": "Manage Linux systems downloaded on this device, including systems kept after their terminal profiles were deleted.",
+  "terminalDistributionStorageEmpty": "No downloaded Linux systems.",
+  "terminalDistributionOrphan": "Linux system without a terminal profile",
+  "terminalDistributionOpenDirectory": "Open system directory",
+  "terminalDistributionUninstall": "Uninstall and free space",
+  "terminalDistributionUninstallDescription": "Permanently delete this Linux system and its user files, and remove all linked terminal profiles. Close all terminal sessions before uninstalling.",
+  "terminalDistributionLinkedProfiles": "Linked terminal profiles: {names}",
+  "@terminalDistributionLinkedProfiles": {"placeholders": {"names": {"type": "String"}}},
+  "terminalDistributionChangeDefault": "This system is the default terminal. Select another default profile before uninstalling.",
+  "terminalDistributionDownloadCache": "Download cache",
+  "terminalDistributionClearCache": "Clear cache",
+  "terminalDistributionClearCacheDescription": "Delete download files retained after a failed or cancelled installation. Installed systems are kept. A new installation will download them again. The cache cannot be cleared during installation.",
   "terminalProfileName": "Profile name",
   "terminalProfileNameRequired": "Enter a profile name",
   "terminalProfileImplementation": "Terminal implementation and interpreter",
@@ -177,6 +194,8 @@
     }
   },
   "close": "Close",
+  "windowMinimize": "Minimize",
+  "windowMaximizeRestore": "Maximize or restore",
   "workspaceCloseOtherTabs": "Close Others",
   "workspaceDockDropTarget": "Drop into workspace",
   "workspaceOpenWith": "Open with",
@@ -467,6 +486,9 @@
   },
   "chatSpeechInputConfigurationRequired": "Select a speech recognition configuration in Settings > Models & AI before using speech input.",
   "chatSpeechNoTextRecognized": "No speech recognized.",
+  "chatVoiceListening": "Listening…",
+  "chatVoiceStopListening": "Stop listening",
+  "chatVoiceThinking": "thinking",
   "history": "History",
   "bookmarks": "Bookmarks",
   "downloads": "Downloads",
@@ -484,6 +506,7 @@
   "searchHistory": "Search history",
   "noDownloadTasks": "No download tasks yet",
   "openFile": "Open file",
+  "openInOtherApp": "Open in other app",
   "workspaceFileOpening": "Opening file…",
   "workspaceFileOpenTimedOut": "Opening the file timed out. Please try again.",
   "openLocation": "Open location",
@@ -775,8 +798,6 @@
       }
     }
   },
-  "settingsModelApiKeyPool": "API key pool",
-  "settingsModelApiKeyPoolDescription": "Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.",
   "settingsModelApiKeyPoolCount": "{count} keys",
   "@settingsModelApiKeyPoolCount": {
     "placeholders": {
@@ -785,12 +806,10 @@
       }
     }
   },
-  "settingsModelApiKeyPoolEmpty": "No keys yet. Add a key before enabling this pool.",
   "settingsModelAddApiKey": "Add key",
   "settingsModelEditApiKey": "Edit key",
   "settingsModelApiKeyName": "Key name",
   "settingsModelApiKeyEnabled": "Enable this key",
-  "settingsModelPoolAddSingle": "Add current single key",
   "settingsModelPoolPaste": "Paste one key per line to add several at once.",
   "settingsModelPoolNoEligible": "Enable at least one nonempty key that is not marked unavailable.",
   "settingsModelPoolUntested": "Untested",
@@ -802,6 +821,68 @@
   "settingsModelProviderId": "Provider ID",
   "settingsModelProvidersSection": "LLM providers",
   "settingsModelProviderType": "Provider type",
+  "settingsModelProviderCategorySubscription": "Subscriptions",
+  "settingsModelProviderCategoryPlugin": "From plugins",
+  "settingsModelProviderCategoryPluginEmpty": "Install and enable a plugin that provides an AI provider.",
+  "settingsModelProviderCategoryVendor": "Providers",
+  "settingsModelProviderCategoryRelay": "Relays and aggregators",
+  "settingsModelProviderCategoryLocal": "Local services",
+  "settingsModelProviderCategoryCustom": "Custom endpoints",
+  "settingsModelProviderSearch": "Search providers",
+  "settingsModelProviderSearchEmpty": "No matching providers",
+  "settingsModelProviderAlreadyAdded": "Already added",
+  "settingsModelProviderAlreadyAddedTitle": "{provider} is already added",
+  "@settingsModelProviderAlreadyAddedTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAddAnotherAccount": "Add another account",
+  "settingsModelProviderAddAnotherAccountHint": "The new key joins {provider}'s key pool and rotates with the existing accounts.",
+  "@settingsModelProviderAddAnotherAccountHint": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderOpenExisting": "Open existing provider",
+  "settingsModelProviderAddAccountKey": "API key of another account",
+  "settingsModelProviderUnavailable": "Provider type {provider} is unavailable because its ToolPkg is not active.",
+  "@settingsModelProviderUnavailable": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthMethodUnavailable": "The saved sign-in method is no longer available. Choose an available method and save the provider.",
+  "settingsModelProviderInvalidNumber": "Enter a whole number.",
+  "settingsModelProviderAuthTitle": "Sign in to {provider}",
+  "@settingsModelProviderAuthTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthStarting": "Preparing sign-in…",
+  "settingsModelProviderAuthBrowserStep": "Open the authorization page, then paste the code returned by the provider.",
+  "settingsModelProviderAuthDeviceStep": "Open the verification page and enter the device code. Operit will wait for approval.",
+  "settingsModelProviderAuthPending": "Waiting for authorization…",
+  "settingsModelProviderAuthPasteCode": "Authorization code",
+  "settingsModelProviderAuthConfirm": "Complete sign-in",
+  "settingsModelProviderAuthCopyCode": "Copy device code",
+  "settingsModelProviderAuthCodeCopied": "Device code copied",
+  "settingsModelProviderAuthExpired": "This authorization session expired.",
+  "settingsModelProviderAuthOpenFailed": "Could not open the authorization page.",
+  "settingsModelProviderAuthMethod": "Sign-in method",
+  "settingsModelProviderAuthSignedIn": "Signed in",
+  "settingsModelProviderAuthSignedInAs": "Signed in as {account}",
+  "@settingsModelProviderAuthSignedInAs": {
+    "placeholders": {
+      "account": {}
+    }
+  },
+  "settingsModelProviderAuthSignedOut": "Not signed in",
+  "settingsModelProviderAuthSignIn": "Sign in",
+  "settingsModelProviderAuthSignInAgain": "Sign in again",
+  "settingsModelProviderAuthSignOut": "Sign out",
+  "settingsModelProviderSaveAndSignIn": "Save and sign in",
   "settingsModelProviderTypeOption": "{name} ({original})",
   "@settingsModelProviderTypeOption": {
     "placeholders": {
@@ -845,6 +926,8 @@
   "settingsModelProviderTypeOllama": "Ollama",
   "settingsModelProviderTypeOpenaiLocal": "OpenAI Local",
   "settingsModelProviderTypeLocalModel": "Local model",
+  "settingsModelProviderTypeLocalGateway": "Local gateway",
+  "settingsModelLocalGatewayHint": "Create this provider on the device running Magpie, CC Switch, or another gateway. Local addresses refer to that device; other devices reach it through route. Supports /v1/chat/completions, /v1/responses, and /v1/messages. Keep the gateway device online and allow remote execution.",
   "localModelsLoadFailed": "Failed to load local model status: {error}",
   "@localModelsLoadFailed": {
     "placeholders": {
@@ -991,6 +1074,60 @@
   "settingsModelEditProvider": "Edit provider",
   "settingsModelAddModel": "Add model",
   "settingsModelAddModelShort": "Add",
+  "settingsModelAddFromList": "Add from list",
+  "settingsModelAddManual": "Add manually",
+  "settingsModelSyncModels": "Sync all models",
+  "settingsModelSyncingModels": "Syncing...",
+  "settingsModelSyncModelsTooltip": "Fetch the latest provider models and remove obsolete non-custom ones",
+  "settingsModelCustomBadge": "Custom",
+  "settingsModelFreeBadge": "Free",
+  "settingsModelFreePlan": "Free: it doesn't use the plan's credits",
+  "settingsModelCreditRate": "Costs {rate}× credits a request",
+  "@settingsModelCreditRate": {"placeholders": {"rate": {"type": "String"}}},
+  "settingsModelSyncUpToDate": "Model list is up to date ({total} total)",
+  "@settingsModelSyncUpToDate": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsModelSyncSummary": "Synced: +{added}, -{removed}, {keptCustom} custom kept",
+  "@settingsModelSyncSummary": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "removed": {
+        "type": "int"
+      },
+      "keptCustom": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsModelSyncSwitchedBinding": "Synced (+{added}, -{removed}); removed binding switched to {target}",
+  "@settingsModelSyncSwitchedBinding": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "removed": {
+        "type": "int"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsModelSyncMissingBinding": "Synced (-{removed}); bound model was removed and no models remain",
+  "@settingsModelSyncMissingBinding": {
+    "placeholders": {
+      "removed": {
+        "type": "int"
+      }
+    }
+  },
   "settingsModelAvailableFetchedOnly": "Fetched only",
   "settingsModelAvailableIncludeHistory": "Include history",
   "settingsModelAvailableSourceFetched": "Fetched",
@@ -1354,9 +1491,7 @@
   "runtimeIdentitySwitchTitle": "Switch to {identityName}?",
   "@runtimeIdentitySwitchTitle": {
     "placeholders": {
-      "identityName": {
-        "type": "String"
-      }
+      "identityName": {"type": "String"}
     }
   },
   "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces. Switching ends the current runtime; the selected identity is used the next time the app starts.",
@@ -1367,7 +1502,9 @@
   "runtimeIdentityDeleteTitle": "Delete {identityName}?",
   "@runtimeIdentityDeleteTitle": {
     "placeholders": {
-      "identityName": {"type": "String"}
+      "identityName": {
+        "type": "String"
+      }
     }
   },
   "runtimeIdentityDeleteDescription": "This identity will be removed from the switcher on this device. Its local files will be kept.",
@@ -1443,7 +1580,7 @@
       }
     }
   },
-  "settingsRuntimeSpaceTopologySummary": "{deviceCount} devices · {connectionCount} direct connections",
+  "settingsRuntimeSpaceTopologySummary": "{deviceCount} devices · {connectionCount} device links",
   "@settingsRuntimeSpaceTopologySummary": {
     "placeholders": {
       "deviceCount": {
@@ -1455,8 +1592,8 @@
     }
   },
   "settingsRuntimeDisconnectConnection": "Disconnect",
-  "settingsRuntimeDisconnectConnectionTitle": "Disconnect direct connection",
-  "settingsRuntimeDisconnectConnectionMessage": "Disconnect the direct connection to {deviceName}? Pairing records will be kept.",
+  "settingsRuntimeDisconnectConnectionTitle": "Disconnect local link",
+  "settingsRuntimeDisconnectConnectionMessage": "Disconnect the local link to {deviceName}? Pairing records will be kept. The device may remain reachable through other members.",
   "@settingsRuntimeDisconnectConnectionMessage": {
     "placeholders": {
       "deviceName": {
@@ -1702,7 +1839,27 @@
   "settingsAppearanceAiTextColor": "AI text",
   "settingsAppearanceMessageSurface": "Global texture",
   "settingsAppearanceMessageSurfaceNormal": "Normal",
-  "settingsAppearanceMessageSurfaceTransparent": "Transparent",
+  "settingsAppearanceSidebarBackground": "Sidebar background",
+  "settingsAppearanceSidebarBackgroundDescription": "Choose a separate color and image for the navigation sidebar. The chat background is set independently.",
+  "settingsAppearanceSidebarBackgroundColor": "Sidebar color",
+  "settingsAppearanceSidebarBackgroundResetColor": "Use theme color",
+  "settingsAppearanceSidebarBackgroundImage": "Sidebar background image",
+  "settingsAppearanceSidebarBackgroundImageEnabled": "Show sidebar image",
+  "settingsAppearanceMessageSurfaceCustom": "Custom",
+  "settingsAppearanceSurfaceCustomTitle": "Custom materials",
+  "settingsAppearanceSurfaceCustomDescription": "Choose a material for each region. Save to apply; normal mode keeps these choices.",
+  "settingsAppearanceSurfaceLiquidGlass": "Liquid glass",
+  "settingsAppearanceSurfaceFrosted": "Frosted",
+  "settingsAppearanceSurfaceSidebar": "Navigation sidebar",
+  "settingsAppearanceSurfaceSidebarButton": "Sidebar buttons and conversations",
+  "settingsAppearanceSurfaceTopBar": "Top bar",
+  "settingsAppearanceSurfaceInput": "Chat input",
+  "settingsAppearanceSurfaceCursorUser": "Cursor style · user messages",
+  "settingsAppearanceSurfaceBubbleUser": "Bubble style · user messages",
+  "settingsAppearanceSurfaceBubbleAi": "Bubble style · AI messages",
+  "settingsAppearanceSurfacePanel": "Settings and workspace panels",
+  "settingsAppearanceSurfaceCard": "Cards",
+  "settingsAppearanceSurfaceControl": "Controls and toolbars",
   "settingsAppearanceUserBubbleFont": "User bubble font",
   "settingsAppearanceAiBubbleFont": "AI bubble font",
   "settingsAppearanceAdjustUserBubbleFont": "Adjust user bubble font",
@@ -1770,7 +1927,11 @@
   "settingsAppLanguageDescription": "Changes apply immediately. No restart required.",
   "settingsAppLanguageSaveError": "Could not save app language: {error}",
   "@settingsAppLanguageSaveError": {
-    "placeholders": {"error": {"type": "String"}}
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
   },
   "settingsAppearanceBubblesTab": "Messages & Bubbles",
   "settingsAppearanceInteractionTab": "Interaction & Feed",
@@ -2006,7 +2167,7 @@
   "settingsDataImportRawSnapshot": "Restore a full snapshot",
   "settingsDataExportRawSnapshotDescription": "Package chats, plugin data, model settings, and local files as an .opsnapshot file.",
   "settingsDataDatabaseBackup": "Database backup",
-  "settingsDataDatabaseBackupDescription": "Save a copy of the database daily and keep the 10 most recent automatic backups. Attachments and workspace files are stored separately.",
+  "settingsDataDatabaseBackupDescription": "Save a copy of the database automatically each day or manually at any time, keeping the 10 most recent backups. Attachments and workspace files are stored separately.",
   "settingsDataBackupScheduled": "Daily backup is on",
   "settingsDataBackupUnavailable": "Choose an accessible folder to turn on daily backups",
   "settingsDataBackupNow": "Back up now",
@@ -2513,9 +2674,14 @@
   "deviceSpaceDevices": "Devices",
   "deviceSpaceMemberNotPaired": "Space member · not paired",
   "deviceSpaceMemberPaired": "Space member · paired",
+  "deviceSpaceNotPaired": "Not paired",
+  "deviceSpaceMember": "Space member",
+  "deviceSpaceNonMember": "Outside this Space",
+  "deviceSpaceReachable": "Reachable",
+  "deviceSpaceUnreachable": "Currently unreachable",
   "deviceSpacePairedOnly": "Paired",
-  "deviceSpaceDirectLink": "Direct",
-  "deviceSpaceRelayHops": "Relayed · {hops} hops",
+  "deviceSpaceDirectLink": "One-hop link",
+  "deviceSpaceRelayHops": "{hops} hops",
   "@deviceSpaceRelayHops": {
     "placeholders": {
       "hops": {
@@ -2526,13 +2692,13 @@
   "deviceSpaceRelayPath": "Path",
   "deviceSpaceLocalDevice": "This device",
   "deviceSpaceManageDevice": "Manage device",
-  "deviceSpaceConnectDirect": "Connect directly",
-  "deviceSpaceConnectDirectHint": "This device is already a Space member. Pairing it adds a direct link without joining again; pairing shows a six-digit code on the other device for you to enter.",
-  "deviceSpaceUpdateEndpoint": "Update direct address",
-  "deviceSpaceUpdateEndpointLabel": "Direct address",
+  "deviceSpaceConnectDirect": "Pair with this device",
+  "deviceSpaceConnectDirectHint": "This device is already a Space member. Pairing establishes trust with this device without joining the Space again. Unpaired members can still communicate through automatic connections or other members. Enter the six-digit code shown on the other device to pair.",
+  "deviceSpaceUpdateEndpoint": "Update pairing address",
+  "deviceSpaceUpdateEndpointLabel": "Pairing address",
   "deviceSpaceUpdateEndpointHint": "e.g. ws://host:port/link or host:port — use the peer's current listen port",
-  "deviceSpaceUpdateEndpointSaved": "Direct address updated",
-  "deviceSpaceDirectLinkEstablished": "Direct link established: {device}",
+  "deviceSpaceUpdateEndpointSaved": "Pairing address updated",
+  "deviceSpaceDirectLinkEstablished": "Paired with this device: {device}",
   "@deviceSpaceDirectLinkEstablished": {
     "placeholders": {
       "device": {
@@ -2553,8 +2719,8 @@
       }
     }
   },
-  "devicePickerEmpty": "No nearby devices found",
-  "devicePickerHint": "Connect both devices to the same network and enable discovery on the other device.",
+  "devicePickerEmpty": "No connectable devices found",
+  "devicePickerHint": "Select a device on your LAN or relay, then enter the pairing code shown on that device.",
   "devicePickerManual": "Connect using an address",
   "deviceSpaceMyRequests": "My requests",
   "deviceSpaceMyReviews": "Awaiting my review",
@@ -2719,6 +2885,9 @@
       }
     }
   },
+  "deviceSpaceSyncOtherLinks": "Other devices’ sync",
+  "deviceSpaceSyncFailed": "Sync failed",
+  "deviceSpaceSyncRawError": "Show original error",
   "deviceSpaceSyncChecking": "Checking for changes",
   "deviceSpaceSyncRecords": "Exchanging records",
   "deviceSpaceSyncRecordProgress": "{completed} / {total} records · {percent}%",
@@ -2777,6 +2946,107 @@
     }
   },
   "deviceSpaceSyncBackground": "You can keep using the app while syncing continues.",
+  "chatFileDownloadTitle": "Download chat files",
+  "chatFileDownloadSubtitle": "Choose what to keep on this device",
+  "chatFileDownloadConfirm": "Download and sync",
+  "chatFileDownloadLater": "Not now",
+  "chatFileDownloadEstimate": "Estimated download",
+  "chatFileDownloadCount": "{count} files · Attachments and synced outputs",
+  "chatFileDownloadAutoTitle": "Future changes sync automatically",
+  "chatFileDownloadAutoBody": "Chats sharing a workspace use one local copy.",
+  "chatFileDownloadMountTitle": "Mounted projects stay on their source device",
+  "chatFileDownloadMountBody": "External project folders, dependencies and build outputs are not copied with the chat.",
+  "chatFileDownloadEstimateHint": "Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.",
+  "workspaceUnboundProjectHint": "Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.",
+  "workspaceMountStorageHint": "Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.",
+  "peerProtocolVersion": "Protocol v{version}",
+  "@chatFileDownloadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@peerProtocolVersion": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "deviceSpaceVersionIncompatible": "Version incompatible · Connection unavailable",
+  "peerUnreachable": "Cannot reach the other device. Check that it is online, its address is correct, and the network and relay are available.",
+  "peerDisconnected": "The connection to the other device was interrupted. Reconnect and try again.",
+  "peerAuthorizationRequired": "Connection authorization is missing. Complete pairing and confirm both devices belong to the same space.",
+  "peerAccessRevoked": "Connection access was revoked or disabled by space policy. Ask a space administrator to restore access.",
+  "peerPermissionDenied": "Your identity does not have permission for this operation. Ask a space administrator to check the device identity and required permissions.",
+  "peerPairingChanged": "Pairing changed while connecting. Refresh the device list and pair again.",
+  "peerAlreadyPaired": "This device is already paired. Connect from the device list.",
+  "peerPairingExpired": "This pairing expired or was cancelled. Start pairing again and use the new confirmation code.",
+  "peerPairingCodeInvalid": "Enter the current six-digit confirmation code shown on the other device.",
+  "peerPairingRateLimited": "Too many pairing attempts. Wait, then start pairing again with a new confirmation code.",
+  "peerPairingVerificationFailed": "Pairing verification failed. Check the current confirmation code on the other device, or start pairing again.",
+  "peerInvalidConnectionCode": "The connection code is invalid or incomplete. Obtain a new complete code from the other device.",
+  "peerConnectionCodeVersion": "This connection code uses an incompatible format. Update the devices and generate a new code.",
+  "peerConnectionCodeSelf": "This connection code belongs to this device. Use a code from another device.",
+  "peerReceiverUnavailable": "No receiving address is available. Enable incoming connections on the other device or check the configured relay.",
+  "peerRelayUnavailable": "The relay is unavailable. Check its address, service status and access credentials.",
+  "peerSecurityFailed": "Secure connection verification failed. Check the device address and pairing state, and pair again if needed.",
+  "peerServiceUnavailable": "The device connection service is not ready or has closed. Reopen the app and try again.",
+  "peerStreamLimit": "Too many tasks are using this connection. Wait for some to finish, then retry.",
+  "peerMessageLimit": "Sync data exceeds the other device’s message size limit. Check both devices use compatible versions and retry.",
+  "peerInvalidSyncData": "Received sync data does not match the current protocol. Update both devices; if it persists, provide logs for diagnosis.",
+  "peerSyncRepairFailed": "Sync validation or repair failed. Keep the original files and check device storage and sync logs.",
+  "peerSnapshotChanged": "The data inventory changed during sync. Retry to obtain the latest inventory.",
+  "peerSyncMigrationRequired": "The other device’s sync data format needs upgrading. Update and reopen its app, then retry.",
+  "peerSpaceChanged": "The device’s space or entry point changed. Refresh the device list and reconnect to the correct space.",
+  "peerRouteUnavailable": "No device route is available. Check the target device and relay are online, then retry.",
+  "peerInvalidTarget": "The target device identifier is missing or invalid. Refresh the device list and select the device again.",
+  "peerTargetIsLocal": "The selected target is this device. Select another device to connect.",
+  "peerOperationFailed": "The connection or sync operation stopped unexpectedly. Try again; if the problem persists, provide the logs for diagnosis.",
+  "peerProtocolUnavailable": "Not provided",
+  "peerErrorUnknown": "The device connection operation failed ({code}). Retry; if it persists, provide logs for diagnosis.",
+  "peerProtocolEndpointVersions": "{firstDevice}: {firstVersion} · {secondDevice}: {secondVersion}",
+  "@peerErrorUnknown": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@peerProtocolEndpointVersions": {
+    "placeholders": {
+      "firstDevice": {
+        "type": "String"
+      },
+      "firstVersion": {
+        "type": "String"
+      },
+      "secondDevice": {
+        "type": "String"
+      },
+      "secondVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "peerPairingProtocolIncompatible": "The pairing protocols are incompatible. Update both apps and pair again.",
+  "peerProtocolMismatch": "The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.",
+  "peerProtocolIdentityMissing": "The other device did not provide a sync protocol identity. Check its version and reconnect.",
+  "peerProtocolVersions": "Local protocol: {localVersion} · Remote protocol: {remoteVersion}",
+  "deviceSpaceLinkHealthy": "The connection is working normally.",
+  "deviceSpaceLinkOffline": "This link is unavailable. The device may still be reachable through other links.",
+  "deviceSpaceLinkAnnounced": "Reported by the owning device; this device cannot observe the connection directly.",
+  "@peerProtocolVersions": {
+    "placeholders": {
+      "localVersion": {
+        "type": "String"
+      },
+      "remoteVersion": {
+        "type": "String"
+      }
+    }
+  },
   "runtimeActivityTitle": "Background tasks",
   "runtimeActivitySyncing": "Syncing",
   "runtimeActivitySyncCompleted": "Sync complete",
@@ -2804,7 +3074,7 @@
   "peerQrCameraPermission": "Camera access is required. Allow it in system settings, or import a QR image.",
   "peerQrDevice": "Connect device",
   "peerQrScanAgain": "Scan another code",
-  "peerQrMethodsHint": "Can’t find the device? Connect with a QR code.",
+  "peerQrMethodsHint": "You can also scan a QR code to connect and join the other device’s Space.",
   "toolParametersLabel": "Parameters",
   "toolResultLabel": "Result",
   "toolGroupThinkingCount": "{count} thinking",
@@ -3882,5 +4152,434 @@
         "type": "int"
       }
     }
-  }
+  },
+  "settingsUsageTabAnalytics": "Token Usage & Speed",
+  "settingsUsageTabQuotas": "Balances & Quotas",
+  "settingsUsageDeviceScopeAll": "All Space devices",
+  "settingsUsageDeviceScopeLocal": "This device",
+  "settingsUsageExportJson": "Copy JSON report",
+  "settingsUsageExportCsv": "Copy CSV table",
+  "settingsUsageExportCopied": "Report copied to clipboard",
+  "settingsUsageResetScopeTitle": "Reset usage statistics",
+  "settingsUsageResetLocalOnly": "This device only",
+  "settingsUsageResetAllSpace": "All devices in Space",
+  "settingsUsageResetScopeWarning": "Local reset keeps synced records on other devices; Space-wide reset clears history across all connected devices.",
+  "settingsUsageKpiThroughput": "Avg generation speed",
+  "settingsUsageKpiTtftMedian": "Median TTFT: {ttft}",
+  "@settingsUsageKpiTtftMedian": {
+    "placeholders": {
+      "ttft": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUsageKpiSpeedSamples": "{count} streamed",
+  "@settingsUsageKpiSpeedSamples": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageKpiReasoning": "Reasoning",
+  "settingsUsageKpiCacheWrite": "Cache write",
+  "settingsUsageKpiSuccessRate": "{ok} ok · {err} fail/cancel",
+  "@settingsUsageKpiSuccessRate": {
+    "placeholders": {
+      "ok": {
+        "type": "int"
+      },
+      "err": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageTimelineSpeedTitle": "Generation speed (tok/s)",
+  "settingsUsageTimelineSpeedDetail": "Streamed output {speed} tok/s · TTFT {ttft}",
+  "@settingsUsageTimelineSpeedDetail": {
+    "placeholders": {
+      "speed": {
+        "type": "String"
+      },
+      "ttft": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsUsageTimelineNoSpeedData": "No streamed requests ≥100ms in range",
+  "settingsUsageAttrModels": "Models",
+  "settingsUsageAttrSources": "Function & Source",
+  "settingsUsageAttrDevices": "Space Devices",
+  "settingsUsageAttrLogs": "Request Logs",
+  "settingsUsageColSpeed": "Speed",
+  "settingsUsageColTtft": "TTFT",
+  "settingsUsageColSpend": "Est. Cost",
+  "settingsUsageColShare": "Share",
+  "settingsUsageDeviceUnknown": "Local / Legacy Node",
+  "settingsUsageLogFilterRecent": "Recent",
+  "settingsUsageLogFilterTopTokens": "Peak Tokens",
+  "settingsUsageLogFilterIssues": "Failed / Cancelled",
+  "settingsUsageLogFilterReasoning": "Reasoning",
+  "settingsUsageStatusCompleted": "Completed",
+  "settingsUsageStatusCancelled": "Cancelled",
+  "settingsUsageStatusFailed": "Failed",
+  "settingsUsageRequestDetailTitle": "Request Telemetry",
+  "settingsUsageLatencyBreakdown": "Wait {wait} · Stream {stream}",
+  "@settingsUsageLatencyBreakdown": {
+    "placeholders": {
+      "wait": {
+        "type": "String"
+      },
+      "stream": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsQuotaProbeAll": "Refresh all",
+  "settingsQuotaCheckinAll": "Check in all",
+  "settingsQuotaCheckinAllDone": "Pressed the check-in of {count} provider(s)",
+  "@settingsQuotaCheckinAllDone": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "settingsQuotaRunsOut": "{amount} expire {when}",
+  "settingsQuotaLeftAmount": "{amount} left",
+  "settingsQuotaAside": "Held apart from the plan: using it up doesn't stop the account",
+  "@settingsQuotaRunsOut": {"placeholders": {"amount": {"type": "String"}, "when": {"type": "String"}}},
+  "@settingsQuotaLeftAmount": {"placeholders": {"amount": {"type": "String"}}},
+  "settingsQuotaCheckin": "Check in",
+  "settingsQuotaCheckinAuto": "Auto check-in",
+  "settingsQuotaCheckinNever": "Not checked in yet",
+  "settingsQuotaCheckinClaimed": "Checked in",
+  "settingsQuotaCheckinDone": "Already checked in today",
+  "settingsQuotaCheckinIneligible": "This account can't take part in the check-in",
+  "settingsQuotaCheckinInactive": "No check-in event right now",
+  "settingsQuotaCheckinCaptcha": "The vendor asks for a captcha: check in in its own app",
+  "settingsQuotaCheckinOwnApp": "Only the vendor's own app can press this check-in",
+  "settingsQuotaCheckinFailed": "No answer from the vendor; tried again later",
+  "settingsQuotaCheckinCredit": "+{credit} credits",
+  "@settingsQuotaCheckinCredit": {
+    "placeholders": {
+      "credit": {}
+    }
+  },
+  "settingsQuotaCheckinStreak": "{count}-day streak",
+  "@settingsQuotaCheckinStreak": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "settingsQuotaProbeSingle": "Refresh",
+  "settingsQuotaProbeViaNode": "Query via Space node",
+  "settingsQuotaFilterAll": "All",
+  "settingsQuotaFilterBalance": "Balances",
+  "settingsQuotaFilterSubscription": "Plans",
+  "settingsQuotaFilterLocal": "Local",
+  "settingsQuotaFilterBudget": "Budgets & Console",
+  "settingsQuotaRemainingLabel": "Remaining",
+  "settingsQuotaCashLabel": "Cash",
+  "settingsQuotaGrantedLabel": "Granted",
+  "settingsQuotaUsedLabel": "Used",
+  "settingsQuotaDailyUsedLabel": "Today",
+  "settingsQuotaMonthlyUsedLabel": "Month",
+  "settingsQuotaKeyPoolCount": "{count} pool keys",
+  "@settingsQuotaKeyPoolCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsQuotaStatusOk": "Active",
+  "settingsQuotaStatusUnauthorized": "Unauthorized",
+  "settingsQuotaStatusError": "Error",
+  "settingsQuotaStatusStale": "Not queried",
+  "settingsQuotaStatusUnsupported": "No Public API",
+  "settingsQuotaProbedBy": "Queried by {device} · {time}",
+  "@settingsQuotaProbedBy": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsQuotaOpenConsole": "Console",
+  "settingsQuotaProtocolConfig": "Protocol",
+  "settingsQuotaSetBudget": "Budget Cap",
+  "settingsQuotaEditBudget": "Edit Budget",
+  "settingsQuotaBudgetProgress": "{spent} / {limit} this cycle",
+  "@settingsQuotaBudgetProgress": {
+    "placeholders": {
+      "spent": {
+        "type": "String"
+      },
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsQuotaBudgetExceeded": "Budget alert threshold reached",
+  "settingsQuotaDialogBudgetLimit": "Monthly spending cap",
+  "settingsQuotaDialogResetDay": "Cycle reset day (1-28)",
+  "settingsQuotaDialogAlertPct": "Alert threshold (%)",
+  "settingsQuotaDialogProtocolLabel": "Balance query protocol",
+  "settingsQuotaDialogCustomPath": "Custom URL / relative path",
+  "settingsQuotaDialogAmountJsonPath": "Amount JSON dot path",
+  "settingsQuotaDialogCurrencyJsonPath": "Currency JSON dot path (optional)",
+  "settingsQuotaDialogClear": "Remove",
+  "settingsQuotaEmptyProviders": "No model providers configured yet",
+  "settingsQuotaLocalZeroCost": "On-device inference · Zero API fee",
+  "settingsUsageColStatus": "Status",
+  "settingsUsageColTime": "Time",
+  "settingsUsageModeStream": "Stream",
+  "settingsUsageModeNonStream": "Standard",
+  "settingsUsageTopModelsTitle": "Model Distribution & Token Mix",
+  "settingsUsageTokenMixLabel": "Token composition",
+  "settingsUsageDirectInputLabel": "Direct input",
+  "settingsUsageNoModelsInRange": "No model traffic in this window",
+  "settingsUsageKpiNoPriceHint": "No model pricing matched",
+  "settingsUsageKpiStreamHint": "Needs streamed reply ≥100ms",
+  "settingsUsageHeatmapWeeks": "{weeks}-week activity",
+  "@settingsUsageHeatmapWeeks": {
+    "placeholders": {
+      "weeks": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsQuotaSummaryTotalRemaining": "Tracked Balance",
+  "settingsQuotaSummaryProviders": "{ready} active · {total} configured",
+  "@settingsQuotaSummaryProviders": {
+    "placeholders": {
+      "ready": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsQuotaSummaryAlertCount": "{count} alerts",
+  "@settingsQuotaSummaryAlertCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageHeatmapSubtitle": "Daily usage over the last {weeks} weeks",
+  "@settingsUsageHeatmapSubtitle": {
+    "placeholders": {
+      "weeks": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsUsageHeatmapMetricTokens": "Token",
+  "settingsUsageHeatmapMetricRequests": "Requests",
+  "settingsUsageHeatmapMetricCost": "Cost",
+  "settingsUsageWeekdayMon": "Mon",
+  "settingsUsageWeekdayWed": "Wed",
+  "settingsUsageWeekdayFri": "Fri",
+  "settingsUsageWeekdaySun": "Sun",
+  "peerRelayReceiving": "Relay",
+  "peerRelayReceivingHint": "After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.",
+  "peerRelayServer": "Relay address",
+  "peerRelayRegistrationToken": "Server access token",
+  "peerRelayRegistrationTokenHint": "Provided by the relay operator to authorize service use. Leave blank to keep the saved access token for this relay.",
+  "peerRelayDevice": "Discovered through relay",
+  "peerRelayDiscoveryToken": "Discovery group token",
+  "peerRelayDiscoveryTokenHint": "Choose any value. Devices using the same value discover each other; no server registration is needed.",
+  "peerRelayDiscoveryTokenInvalid": "Enter a discovery group token (1–256 bytes).",
+  "appUpdateDownloadOptions": "Download options",
+  "appUpdateDownloadSource": "Download source",
+  "appUpdateSourceAutomatic": "Automatic (recommended)",
+  "appUpdateSourceDirect": "GitHub direct",
+  "appUpdateSourceHelp": "A manual choice uses only that source. Switching during a download starts it again.",
+  "appUpdateBrowserDownload": "Download full installer in browser",
+  "appUpdateBrowserDirectHelp": "Download directly from GitHub in your browser, then install manually.",
+  "appUpdateBrowserSourceHelp": "Download from the selected source in your browser, then install manually.",
+  "appUpdateBrowserOpened": "Browser download opened",
+  "appUpdateBrowserOpenedHelp": "Finish downloading in your browser, then open the installer. The in-app download has stopped; browser progress is not shown here.",
+  "appUpdateDownloadInApp": "Download in app",
+  "extensionQuickOpen": "Open details",
+  "extensionQuickHideFromAi": "Hide from AI",
+  "extensionQuickShowToAi": "Show to AI",
+  "extensionQuickUpdate": "Update",
+  "extensionQuickCopyId": "Copy ID",
+  "extensionQuickIdCopied": "ID copied",
+  "creatorSignOutDescription": "You will not be able to publish or manage market content after signing out. Installed extensions are unaffected, and you can sign in again at any time.",
+  "creatorGithubConnected": "GitHub connected",
+  "creatorSignInHeading": "Sign in to GitHub and start creating",
+  "creatorSignInDescription": "Publish plugins, skills and MCPs, track reviews, and receive comment and review notifications.",
+  "creatorSignInGithub": "Sign in to GitHub",
+  "settingsSectionAdd": "Add",
+  "settingsAppearanceHue": "Hue",
+  "settingsAppearanceSaturation": "Saturation",
+  "settingsAppearanceBrightness": "Brightness",
+  "settingsAppearancePresets": "Presets",
+  "settingsModelAddProvider": "Add model provider",
+  "settingsModelCurrentMain": "Current main model",
+  "settingsModelContextLengthValue": "Context length: {value}",
+  "@settingsModelContextLengthValue": {"placeholders": {"value": {"type": "String"}}},
+  "settingsModelFollowingMainCount": "{following}/{total} follow the main model",
+  "@settingsModelFollowingMainCount": {"placeholders": {"following": {"type": "int"}, "total": {"type": "int"}}},
+  "settingsModelAdvancedConfigurations": "More advanced and multimodal configurations ({count})",
+  "@settingsModelAdvancedConfigurations": {"placeholders": {"count": {"type": "int"}}},
+  "settingsModelIndependentConfigurations": "{count} independent configurations",
+  "@settingsModelIndependentConfigurations": {"placeholders": {"count": {"type": "int"}}},
+  "a2aTaskTitle": "A2A task",
+  "a2aTaskMessage": "Task or follow-up message",
+  "a2aTaskIdOptional": "Task ID (leave blank for a new task)",
+  "a2aContextIdOptional": "Context ID (optional)",
+  "a2aQueryTask": "Get task",
+  "a2aRequestCancel": "Request cancellation",
+  "a2aHeadersInvalid": "Headers must be a JSON string map",
+  "a2aAdd": "Add A2A",
+  "a2aEdit": "Edit A2A",
+  "a2aImportDescription": "Connect other agents to collaborate on tasks. Connections are managed as extensions.",
+  "a2aServiceAddress": "Service address",
+  "a2aJsonConfig": "JSON configuration",
+  "a2aConfig": "A2A configuration",
+  "a2aIdHelp": "Letters, digits, dots, underscores or hyphens; package name is a2a.ID",
+  "a2aAddressLabel": "Service or Agent Card address",
+  "a2aHeadersLabel": "Headers (JSON)",
+  "a2aHeadersHelp": "Add authentication headers such as Authorization",
+  "a2aReadCard": "Read Agent Card",
+  "a2aImportFile": "Import from configuration file",
+  "a2aProcessing": "Processing…",
+  "skillImportTitle": "Add skill",
+  "skillImportDirect": "Write manually",
+  "skillImportRepository": "Repository URL",
+  "skillImportId": "Skill ID",
+  "skillImportDescription": "Description",
+  "skillImportContent": "Content",
+  "skillImportContentHint": "Write instructions for using this skill",
+  "skillImportChooseZip": "Select a ZIP file",
+  "skillImportImportedNotLoaded": "Skill files were imported but could not be loaded. Refresh the extensions list and check the skill scan errors.",
+  "skillImportAttachmentCount": "Attachments {count}",
+  "@skillImportAttachmentCount": {"placeholders": {"count": {"type": "int"}}},
+  "skillImportLoadFailed": "Failed to load skills:\n{errors}",
+  "@skillImportLoadFailed": {"placeholders": {"errors": {"type": "String"}}},
+  "skillImportNoneAdded": "No new skills imported: {result}",
+  "@skillImportNoneAdded": {"placeholders": {"result": {"type": "String"}}},
+  "chatIntroGreeting": "How can I help you?",
+  "chatIntroSubtitle": "Your new chat is ready",
+  "chatPreviousVariant": "Previous response variant",
+  "chatNextVariant": "Next response variant",
+  "chatScrollToBottom": "Scroll to bottom",
+  "chatContextCheckpoint": "Context checkpoint",
+  "chatSummaryTimingAndTokens": "{summary} · {duration}s · Input {input} Output {output}",
+  "@chatSummaryTimingAndTokens": {"placeholders": {"summary": {"type": "String"}, "duration": {"type": "int"}, "input": {"type": "String"}, "output": {"type": "String"}}},
+  "chatSummaryTiming": "{summary} · {duration}s",
+  "@chatSummaryTiming": {"placeholders": {"summary": {"type": "String"}, "duration": {"type": "int"}}},
+  "chatSummaryTokens": "{summary} · Input {input} Output {output}",
+  "@chatSummaryTokens": {"placeholders": {"summary": {"type": "String"}, "input": {"type": "String"}, "output": {"type": "String"}}},
+  "spaceGraphRelationships": "Device relationships",
+  "spaceGraphTopology": "Connection topology",
+  "spaceGraphShowTopology": "Explore connections",
+  "spaceGraphShowRelationships": "Back to relationships",
+  "spaceGraphDeviceDetails": "View device and connections",
+  "spaceGraphRelationshipsHint": "Hover or select a device · Select the center to explore connections",
+  "spaceGraphTopologyHint": "Blue: paired · Teal: automatic · See details for dashed link status",
+  "spaceGraphPairedConnection": "Paired connection",
+  "spaceGraphAutomaticConnection": "Automatic Space connection",
+  "spaceGraphActiveConnections": "{count} local links",
+  "@spaceGraphActiveConnections": {"placeholders": {"count": {"type": "int"}}},
+  "spaceGraphEmpty": "Your space is ready. Connect another device to get started.",
+  "spaceGraphDeviceCount": "{count} devices",
+  "@spaceGraphDeviceCount": {"placeholders": {"count": {"type": "int"}}},
+  "spaceGraphCompactRelationshipsHint": "Tap a device for details · Tap the center for connections",
+  "spaceGraphCompactTopologyHint": "Blue: paired · Teal: automatic · Dashed: see details",
+  "spaceGraphNoConnections": "No recorded connections",
+  "spaceGraphProtocolVersion": "Protocol v{version}",
+  "@spaceGraphProtocolVersion": {"placeholders": {"version": {"type": "int"}}},
+  "spaceGraphOnline": "Connected",
+  "spaceGraphConnecting": "Establishing local link",
+  "spaceGraphOffline": "Not connected",
+  "spaceGraphVersionMismatch": "Version incompatible · Connection unavailable",
+  "spaceGraphAnnounced": "Reported by peer",
+  "spaceGraphUnknown": "Unknown",
+  "extensionScopeChoose": "Choose where to store",
+  "extensionScopeDevice": "This device only",
+  "extensionScopeDeviceDescription": "Content and configuration stay on this device and are not synced.",
+  "extensionScopeSpace": "Device space",
+  "extensionScopeSpaceDescription": "Content, configuration and enabled state sync to other devices in the space. Secrets in the configuration are also shared.",
+  "chatAttachmentHostError": "Unable to read attachment host capabilities: {error}",
+  "@chatAttachmentHostError": {"placeholders": {"error": {"type": "String"}}},
+  "chatAttachmentAddError": "Failed to add attachment: {error}",
+  "@chatAttachmentAddError": {"placeholders": {"error": {"type": "String"}}},
+  "chatAttachmentFileError": "Failed to add attachment {name}: {error}",
+  "@chatAttachmentFileError": {"placeholders": {"name": {"type": "String"}, "error": {"type": "String"}}},
+  "chatCannotRollback": "Cannot roll back",
+  "chatCannotEditAndResend": "Cannot edit and resend",
+  "chatWorkspaceSnapshotOverwritten": "Only the latest workspace changes can be restored. This message’s snapshot was overwritten by later changes; use Git to manage the files.",
+  "chatRegenerateBusy": "This conversation is busy. Wait for it to finish before regenerating.",
+  "chatInsertSummaryError": "Failed to insert summary: {error}",
+  "@chatInsertSummaryError": {"placeholders": {"error": {"type": "String"}}},
+  "creatorPending": "Pending review",
+  "creatorApproved": "Approved",
+  "creatorChangesRequested": "Changes requested",
+  "creatorRejected": "Rejected",
+  "creatorWithdrawn": "Removed",
+  "creatorReasonMetadataIncomplete": "Incomplete metadata",
+  "creatorReasonInstallInvalid": "Invalid installation configuration",
+  "creatorReasonRepositoryUnreachable": "Repository unreachable",
+  "creatorReasonRepositoryInvalid": "Repository content violates requirements",
+  "creatorReasonEntryUnusable": "Entry unusable",
+  "creatorReasonLowQuality": "Quality too low",
+  "creatorReasonAiHallucination": "AI hallucination issues",
+  "creatorReasonSecurityRisk": "Security risk",
+  "creatorReasonDuplicate": "Duplicate submission",
+  "creatorReasonPolicyViolation": "Platform policy violation",
+  "creatorNotListed": "Not listed",
+  "creatorPendingListing": "Awaiting listing",
+  "creatorPublished": "Published",
+  "creatorSubmitted": "Submitted",
+  "creatorReviewDetails": "Review details",
+  "creatorRemove": "Remove",
+  "creatorPublishVersion": "Publish new version",
+  "creatorSubmitRevision": "Submit revised version",
+  "creatorConfirmRemove": "Confirm removal",
+  "creatorCooldownHoursMinutes": "{hours}h {minutes}m",
+  "@creatorCooldownHoursMinutes": {"placeholders": {"hours": {"type": "int"}, "minutes": {"type": "int"}}},
+  "creatorCooldownHours": "{hours}h",
+  "@creatorCooldownHours": {"placeholders": {"hours": {"type": "int"}}},
+  "creatorCooldownMinutes": "{minutes}m",
+  "@creatorCooldownMinutes": {"placeholders": {"minutes": {"type": "int"}}},
+  "creatorUpdatedAt": "{kind} · Updated {date}",
+  "@creatorUpdatedAt": {"placeholders": {"kind": {"type": "String"}, "date": {"type": "String"}}},
+  "creatorRevisionCooldown": "Revised submissions are still on cooldown. Wait {duration}.",
+  "@creatorRevisionCooldown": {"placeholders": {"duration": {"type": "String"}}},
+  "creatorWithdrawMessage": "“{title}” will be removed from the market and others will no longer be able to find or install it. Your publishing repository will remain, and you can publish a new version to list it again.",
+  "@creatorWithdrawMessage": {"placeholders": {"title": {"type": "String"}}},
+  "skillImportZipButton": "Select ZIP file",
+  "extensionDependencyIssues": "Plugin dependency issues",
+  "extensionDependencyIssueTitle": "{pluginName} · {status}",
+  "@extensionDependencyIssueTitle": {"placeholders": {"pluginName": {"type": "String"}, "status": {"type": "String"}}},
+  "extensionDependencyMissing": "Not installed",
+  "extensionDependencyDisabled": "Not enabled",
+  "extensionDependencyIncompatible": "Incompatible version",
+  "extensionDependencyUnresolved": "Unresolved dependency",
+  "extensionDependencySuspended": "Dependency paused",
+  "extensionDependencySuspendedBy": "Paused by another plugin",
+  "extensionDependencyMissingDescription": "This required plugin is not installed.",
+  "extensionDependencyDisabledDescription": "The required plugin is installed but is not enabled.",
+  "extensionDependencyIncompatibleDescription": "The required plugin's version does not meet the range declared in the manifest.",
+  "extensionDependencyUnresolvedDescription": "The required plugin has a circular or unmet dependency. The current plugin has stopped loading.",
+  "extensionDependencySuspendedDescription": "The required plugin is paused by the active workspace. Disabling that workspace restores its previous enabled state.",
+  "extensionDependencySuspendedByDescription": "Paused by the workspace of “{pluginName}”. Plugin data and the previous enabled state are preserved.",
+  "@extensionDependencySuspendedByDescription": {"placeholders": {"pluginName": {"type": "String"}}},
+  "extensionDependencyMinVersion": "Requires ≥ {version}",
+  "@extensionDependencyMinVersion": {"placeholders": {"version": {"type": "String"}}},
+  "extensionDependencyMaxVersion": "Requires ≤ {version}",
+  "@extensionDependencyMaxVersion": {"placeholders": {"version": {"type": "String"}}},
+  "extensionDependencyInstalledVersion": "Installed v{version}",
+  "@extensionDependencyInstalledVersion": {"placeholders": {"version": {"type": "String"}}},
+  "extensionDependencyDescriptionWithVersions": "{description} {versions}",
+  "@extensionDependencyDescriptionWithVersions": {"placeholders": {"description": {"type": "String"}, "versions": {"type": "String"}}}
 }

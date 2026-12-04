@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
+from app_build_options import add_app_build_options, apply_app_build_options, flutter_build_options
+
 import argparse
 import os
 import sys
 import zipfile
 from pathlib import Path
 
+from android_native_pages import verify_apk
 from common import (
     ANDROID_LOCAL_PROPERTIES,
     DIST_DIR,
@@ -77,6 +80,7 @@ def parse_args() -> argparse.Namespace:
         help="Force an Impeller rendering backend in the packaged APK; default keeps engine autoselection",
     )
     parser.add_argument("--dist-dir", type=Path, default=DIST_DIR)
+    add_app_build_options(parser)
     return parser.parse_args()
 
 
@@ -118,7 +122,8 @@ def publish_android_apk(apk_path: Path, dist_dir: Path) -> Path:
 # Builds and verifies the ABI-specific Android release before publishing it.
 def main() -> int:
     args = parse_args()
-    prepare_plugin_assets()
+    apply_app_build_options(args)
+    prepare_plugin_assets(flutter_assets=True)
     if not args.skip_signing:
         ensure_android_signing()
     flutter = flutter_command()
@@ -141,6 +146,7 @@ def main() -> int:
         "android-arm64",
         "--android-project-arg=operitRuntime=app",
     ]
+    command.extend(flutter_build_options(args))
     if args.build_name:
         command.extend(["--build-name", args.build_name])
     if args.build_number:
@@ -155,6 +161,7 @@ def main() -> int:
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
     apk_path = apk_dir / "app-arm64-v8a-release.apk"
     verify_android_runtime_assets(apk_path, "arm64-v8a")
+    verify_apk(apk_path)
     publish_android_apk(apk_path, args.dist_dir)
     return 0
 

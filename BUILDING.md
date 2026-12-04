@@ -23,7 +23,7 @@ Common tools:
 Rust stable toolchain with rustup
 Python virtual environment at .venv
 Node.js 24 with Corepack enabled
-pnpm 10.7.0 for plugins/packages/buildin/workflow
+pnpm 12.23.0 for plugins/packages/buildin/workflow
 Git
 ```
 
@@ -33,6 +33,9 @@ Windows desktop CLI builds:
 Visual Studio 2022 C++ build tools
 MSVC x64 and ARM64 components
 LLVM clang at C:\Program Files\LLVM\bin\clang.exe
+CMake and Ninja
+Perl (Git for Windows ships one on PATH), NASM and libclang from
+`tools/build_scripts/prepare_tls_toolchain.py` (the `tls-profiles` host feature, see below)
 ```
 
 The GNU toolchain is not a supported alternative; see
@@ -42,10 +45,59 @@ Linux desktop App builds:
 
 ```text
 CMake, Ninja, pkg-config, clang, and GTK development headers
+Perl and libclang (the `tls-profiles` host feature, see below; the distribution's `perl` and
+`libclang-dev` packages cover both)
 GStreamer development headers exposing gstreamer-1.0, gstreamer-app-1.0, and
 gstreamer-audio-1.0 through pkg-config
 WebKitGTK 4.1 development headers exposing pkg-config package webkit2gtk-4.1
 ```
+
+### TLS profiles for packages (`tls-profiles`)
+
+Desktop hosts (Windows, Linux, macOS) and the Android bridge build
+`operit-host-native-http` with its `tls-profiles` feature, which lets a package that declares
+`network.tls_profiles` in its manifest present another program's TLS client
+(`RequestBuilder.tlsProfile`). The client is BoringSSL, built from source by `boring-sys`, so
+the build needs:
+
+```text
+CMake and Ninja (BoringSSL's build)
+Perl (BoringSSL generates its assembly with it on every platform)
+NASM on x86_64 Windows (assembles the generated files there)
+libclang (bindgen)
+```
+
+Windows ships neither NASM nor libclang, so `tools/build_scripts/prepare_tls_toolchain.py`
+installs NASM 2.16.03 under `.ci-tools/nasm` and a libclang under `.ci-tools/libclang`:
+
+```powershell
+.venv\Scripts\python.exe tools\build_scripts\prepare_tls_toolchain.py
+```
+
+Nothing else needs configuring: every Windows cargo build goes through
+`tools/build_scripts/cargo_build.py`, which puts `.ci-tools/nasm` on `PATH` and that
+libclang into `LIBCLANG_PATH` when these managed tools are installed, preserving an explicit `LIBCLANG_PATH`.
+It does not infer enabled Cargo features from manifest text or require TLS tools for ordinary builds;
+BoringSSL checks its toolchain when Cargo actually builds `tls-profiles`. Linux and macOS use the distribution's `perl` and
+`libclang-dev`; the script still provides a libclang where the distribution has none.
+
+Android builds the feature through the toolchain Gradle already passes to cargo
+(`ANDROID_NDK_HOME`, which `boring-sys` turns into the NDK's CMake toolchain, and
+`LIBCLANG_PATH` for bindgen); its trust roots are Android's own CA store, the PEM files under
+`/system/etc/security/cacerts` and the Conscrypt module. iOS and OpenHarmony hosts are built
+without the feature and answer
+"This host does not present TLS profiles" to such requests; the Windows desktop CLI, the
+Flutter bridge (`apps/flutter/native/operit-flutter-bridge/Cargo.toml`, desktop and Android
+targets) and `hosts/{windows,linux,apple}` enable it. Without the toolchain pieces above,
+build only the targets that need them: `cargo check -p operit-host-native-http` without
+`--features tls-profiles` never builds BoringSSL.
+
+TLS profiles configure the BoringSSL handshake; Hyper handles HTTP/1.1 encoding and
+decoding. Header values are preserved, while header casing and ordering follow the
+HTTP library. Profiled requests share ordinary requests' body encoding (including
+multipart), response consumers, cancellation and file downloads. Redirects use URL
+resolution and remove credentials when the destination origin changes. Profiles
+remain direct connections without proxy support or connection pooling.
 
 Flutter app builds:
 
@@ -134,14 +186,14 @@ the referenced source files and CI workflows when changing a build dependency.
 
 | Input | Version or pin | Source of truth |
 | --- | --- | --- |
-| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.1 | `apps/flutter/app/.fvmrc`, installed through FVM |
+| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.14 | `apps/flutter/app/.fvmrc`, installed through FVM |
 | FVM | 4.3.0 | `FVM_VERSION` in the Flutter CI workflows; Dart pub global package |
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
 | Node.js | 24 | `actions/setup-node` in the CI workflows |
 | Java | Temurin 17 | `actions/setup-java` in `.github/workflows/android-flutter-build.yml` |
 | Gradle | 8.14 | `apps/flutter/app/android/gradle/wrapper/gradle-wrapper.properties` |
-| Workflow package manager | pnpm 10.7.0 | `plugins/packages/buildin/workflow/package.json` |
+| Workflow package manager | pnpm 12.23.0 | `plugins/packages/buildin/workflow/package.json` |
 
 Dependency source rules:
 
@@ -224,7 +276,7 @@ binary whose plugin set silently differs from the source tree.
 ## Built-In Workflow Plugin
 
 The workflow plugin is a pnpm project. Its `package.json` pins the package
-manager to pnpm 10.7.0; use Corepack so local commands honor that pin. The
+manager to pnpm 12.23.0; use Corepack so local commands honor that pin. The
 pnpm lockfile is the dependency source of truth. Do not use npm in this package.
 
 From the workflow package directory:
@@ -605,8 +657,8 @@ provide implicitly:
    `scoop install mingw-winlibs`) or MSVC Build Tools, and make sure it is on `PATH`
    **before** the Gradle daemon starts — the daemon caches the environment it was
    launched with, so restart it (`Stop-Process` on `java`) after changing `PATH`.
-3. **pnpm 10.7.0 via corepack**. The plugin sync hook invokes `corepack pnpm`, and
-   the project pins `packageManager: pnpm@10.7.0`; other pnpm installations on
+3. **pnpm 12.23.0 via corepack**. The plugin sync hook invokes `corepack pnpm`, and
+   the project pins `packageManager: pnpm@12.23.0`; other pnpm installations on
    `PATH` (scoop/npm shims) shadow corepack and abort with a version check. Remove
    or align those shims. The workflow plugin dependencies must be installed
    before the Gradle plugin-sync hook runs:
@@ -665,7 +717,7 @@ Linux hosts build the same chain with the NDK's `linux-x86_64` prebuilt toolchai
 bridge binds `LIBCLANG_PATH` to `/usr/lib` by default, where most distributions
 install `libclang.so`; set `OPERIT_LIBCLANG_DIR` to override it when libclang
 lives elsewhere. All other prerequisites are shared with the Windows list above:
-host C compiler, pnpm 10.7.0 via corepack, Web Access bundle, plugin packaging,
+host C compiler, pnpm 12.23.0 via corepack, Web Access bundle, plugin packaging,
 and the Android runtime (rootfs) artifacts.
 
 The source-built V8 from item 6 also applies here: install libclang 21.1+ and
@@ -685,7 +737,7 @@ OpenHarmony builds require the OpenHarmony Flutter SDK maintained at:
 https://github.com/AAswordman/flutter-ohos.git
 ```
 
-All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.1** configured in
+All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.14** configured in
 `apps/flutter/app/.fvmrc`. FVM installs the tagged source at
 `.fvm/flutter_sdk`. The Windows engine cache uses the same version and downloads
 the Debug, Profile, and Release archives from the matching GitHub Release.

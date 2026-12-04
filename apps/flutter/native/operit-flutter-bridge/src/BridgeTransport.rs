@@ -10,7 +10,7 @@ use futures_util::{future::BoxFuture, FutureExt};
 use operit_host_api::{HostRuntimePooledTask, HostRuntimeTaskSchedulerHost};
 use operit_link::{
     CoreEvent, CoreEventKind, CoreLinkError, CoreLinkSharedClient, CorePushItem, CorePushRequest,
-    CoreWatchRequest, CoreEventStream, CoreLinkPushSession,
+    CoreWatchRequest, CoreLinkWatchStream, CoreLinkOutput, CoreLinkPushSession,
 };
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
@@ -49,6 +49,7 @@ pub(crate) enum StreamAction {
 }
 
 struct Command {
+    core: Client,
     action: StreamAction,
     reply: Reply,
 }
@@ -57,11 +58,12 @@ struct Command {
 pub(crate) struct WatchDelivery {
     pub(crate) id: String,
     pub(crate) tag: i64,
-    pub(crate) event: Result<Option<CoreEvent>, CoreLinkError>,
+    pub(crate) event: Result<Option<CoreLinkOutput<CoreEvent>>, CoreLinkError>,
 }
 
 /// Submits stream operations without owning sockets, threads, or source futures.
 pub(crate) struct BridgeStreams {
+    core: Client,
     commands: mpsc::Sender<Command>,
     shutdown: watch::Sender<bool>,
     admission: Arc<Mutex<()>>,
@@ -79,7 +81,6 @@ struct WatchRegistration {
 }
 
 struct StreamOwner<T = WatchDelivery> {
-    core: Client,
     scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<T>,
@@ -121,7 +122,6 @@ impl BridgeStreams {
         let (shutdown, stopped) = watch::channel(false);
         let (complete, completed) = mpsc::channel(COMMAND_CAPACITY);
         let owner = StreamOwner {
-            core,
             scheduler,
             commands: receiver,
             events,
@@ -134,6 +134,7 @@ impl BridgeStreams {
         };
         (
             Self {
+                core,
                 commands,
                 shutdown,
                 admission: Arc::new(Mutex::new(())),
@@ -144,6 +145,11 @@ impl BridgeStreams {
 
     /// Orders native ingress before scheduling, waiting for capacity rather than failing a session.
     pub(crate) fn enqueue(&self, action: StreamAction) -> StreamSubmission {
+        self.enqueueForClient(action, self.core.clone())
+    }
+
+    /// Freezes the identity client at ingress while sharing the connection's ordered stream mailbox.
+    pub(crate) fn enqueueForClient(&self, action: StreamAction, core: Client) -> StreamSubmission {
         let (reply, response) = oneshot::channel();
         // Poll the fair lock once at ingress so Host task scheduling cannot reorder waiters.
         // Disabling cooperative budgeting here ensures even a busy caller registers its place.
@@ -163,7 +169,7 @@ impl BridgeStreams {
                     None => admission.await,
                 };
                 commands
-                    .send(Command { action, reply })
+                    .send(Command { core, action, reply })
                     .await
                     .map_err(|_| closed())
             };
@@ -185,7 +191,7 @@ impl BridgeStreams {
         }
         let (reply, response) = oneshot::channel();
         self.commands
-            .try_send(Command { action, reply })
+            .try_send(Command { core: self.core.clone(), action, reply })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => CoreLinkError::new(
                     "STREAM_BACKPRESSURE",
@@ -247,7 +253,7 @@ impl<T: Send + 'static> StreamOwner<T> {
 
     /// Registers operations in ingress order while independent streams keep making progress.
     fn dispatch(&mut self, command: Command) {
-        let Command { action, reply } = command;
+        let Command { core, action, reply } = command;
         match action {
             StreamAction::OpenWatch { id, request, tag } => {
                 if self.watches.contains_key(&id) {
@@ -267,12 +273,11 @@ impl<T: Send + 'static> StreamOwner<T> {
                         cancel,
                     },
                 );
-                let core = self.core.clone();
                 let events = self.events.clone();
                 let encode = self.encode;
                 let name = format!("operit-bridge-watch id={id} tag={tag} target={} property={}", request.target, request.propertyName);
                 self.spawn(&name, StreamKey::Watch(id.clone()), generation, reply,
-                    move || Box::pin(async move { core.watch(request).await }),
+                    move || Box::pin(async move { core.watchOutput(request).await }),
                     move |reply, opened| Box::pin(forward_watch(opened, id, tag, reply, cancelled, events, encode)),
                 );
             }
@@ -301,7 +306,6 @@ impl<T: Send + 'static> StreamOwner<T> {
                         commands,
                     },
                 );
-                let core = self.core.clone();
                 let name = format!("operit-bridge-push id={id} target={} method={}", request.target, request.methodName);
                 self.spawn(&name, StreamKey::Push(id.clone()), generation, reply,
                     move || Box::pin(async move { core.openPush(request).await }),
@@ -321,7 +325,7 @@ impl<T: Send + 'static> StreamOwner<T> {
                     )));
                     return;
                 };
-                match entry.commands.try_send(Command { action, reply }) {
+                match entry.commands.try_send(Command { core, action, reply }) {
                     Ok(()) => {
                         if closing {
                             self.pushes.remove(&id);
@@ -409,7 +413,7 @@ impl<T: Send + 'static> StreamOwner<T> {
 
 /// Opens and forwards one source with cancellation during both opening and delivery.
 async fn forward_watch<T: Send>(
-    mut opened: Opened<CoreEventStream>,
+    mut opened: Opened<CoreLinkWatchStream>,
     id: String,
     tag: i64,
     reply: Reply,
@@ -427,29 +431,34 @@ async fn forward_watch<T: Send>(
         };
         let mut source = match opened {
             Ok(source) => source,
-            Err(error) => { let _ = reply.take().expect("Opening reply").send(Err(error)); return; }
+            Err(error) => { let _ = reply.take().expect("Opening reply").send(Err(error)); return Ok(()); }
         };
-        if reply.take().expect("Opening reply").send(Ok(Some(id.clone()))).is_err() { return; }
+        if reply.take().expect("Opening reply").send(Ok(Some(id.clone()))).is_err() { return Ok(()); }
         streaming = true;
         loop {
             let event = tokio::select! {
                 biased;
                 _ = &mut cancelled => break,
-                event = source.recv() => match event { Some(event) => event, None => break },
+                event = source.recv() => match event {
+                    Some(Ok(event)) => event,
+                    None => break,
+                    Some(Err(error)) => return Err(error),
+                },
             };
-            let completed = event.kind == CoreEventKind::Completed;
+            let completed = event.completed();
             let delivery = encode(WatchDelivery { id: id.clone(), tag, event: Ok(Some(event)) });
             tokio::select! {
                 biased;
                 _ = &mut cancelled => break,
-                sent = events.send(delivery) => { if sent.is_err() { return; } }
+                sent = events.send(delivery) => { if sent.is_err() { return Ok(()); } }
             }
             if completed { break; }
         }
+        Ok(())
     }).catch_unwind().await;
     // Failed opens are settled by their reply; only opened sources publish completion.
     if !streaming && outcome.is_ok() { return; }
-    let event = outcome.map(|_| None).map_err(panic_error);
+    let event = outcome.map_err(panic_error).and_then(|result| result).map(|_| None);
     if let Some(reply) = reply {
         let _ = reply.send(event.map(|_| Some(id)));
         return;
@@ -475,7 +484,7 @@ async fn run_push(
         return;
     }
     let mut next_sequence = 0u64;
-    while let Some(Command { action, reply }) = commands.recv().await {
+    while let Some(Command { action, reply, .. }) = commands.recv().await {
         match action {
             StreamAction::PushItem(item) => {
                 if item.sequence != next_sequence {

@@ -35,7 +35,19 @@
   "terminalProfileAdd": "添加终端配置",
   "terminalProfileEdit": "编辑终端配置",
   "terminalProfileDelete": "删除终端配置",
-  "terminalProfileDeleteDescription": "删除后不能再用此配置新建终端。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。",
+  "terminalProfileDeleteDescription": "仅删除启动配置，保留 Linux 系统及其中的文件，不会释放系统占用的空间。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。",
+  "terminalDistributionStorageTitle": "已安装的 Linux 发行版",
+  "terminalDistributionStorageDescription": "管理当前设备下载的 Linux 系统。删除终端配置后保留的系统也会显示在这里。",
+  "terminalDistributionStorageEmpty": "没有已下载的 Linux 系统。",
+  "terminalDistributionOrphan": "未关联终端配置的 Linux 系统",
+  "terminalDistributionOpenDirectory": "打开系统目录",
+  "terminalDistributionUninstall": "卸载并释放空间",
+  "terminalDistributionUninstallDescription": "将永久删除这个 Linux 系统及其中的用户文件，并移除所有关联的终端配置。卸载前请关闭所有终端会话。",
+  "terminalDistributionLinkedProfiles": "关联的终端配置：{names}",
+  "terminalDistributionChangeDefault": "这个系统正在用作默认终端。请先选择其他默认配置，再卸载。",
+  "terminalDistributionDownloadCache": "下载缓存",
+  "terminalDistributionClearCache": "清理缓存",
+  "terminalDistributionClearCacheDescription": "删除失败或取消后保留的下载文件，已安装的系统不受影响。再次安装时需要重新下载。正在安装时无法清理缓存。",
   "terminalProfileName": "配置名称",
   "terminalProfileNameRequired": "请输入配置名称",
   "terminalProfileImplementation": "终端实现与解释器",
@@ -93,6 +105,10 @@
       }
     }
   },
+  "settingsModelProviderAccounts": "账号",
+  "settingsModelProviderAccountsHint": "每个账号一把 Key，请求在启用的账号间轮换使用。",
+  "settingsModelPoolStopUsing": "停用这个 Key",
+  "settingsModelPoolUseToo": "也使用这个 Key",
   "chatQueueAddMessage": "加入队列",
   "chatQueueAdded": "已加入发送队列",
   "chatSendOptions": "选择发送方式",
@@ -163,6 +179,8 @@
     }
   },
   "close": "关闭",
+  "windowMinimize": "最小化",
+  "windowMaximizeRestore": "最大化或还原",
   "workspaceCloseOtherTabs": "关闭其他",
   "workspaceOpenWith": "打开方式",
   "workspaceDockDropTarget": "拖到工作区",
@@ -453,6 +471,9 @@
   },
   "chatSpeechInputConfigurationRequired": "请先在设置 > 模型与 AI 中添加并选中一个语音识别配置。",
   "chatSpeechNoTextRecognized": "未识别到文本",
+  "chatVoiceListening": "正在聆听…",
+  "chatVoiceStopListening": "停止录音",
+  "chatVoiceThinking": "识别中",
   "history": "历史记录",
   "bookmarks": "收藏夹",
   "downloads": "下载",
@@ -470,6 +491,7 @@
   "searchHistory": "搜索历史",
   "noDownloadTasks": "还没有下载任务",
   "openFile": "打开文件",
+  "openInOtherApp": "用其他应用打开",
   "workspaceFileOpening": "正在打开文件…",
   "workspaceFileOpenTimedOut": "打开文件超时，请重试。",
   "openLocation": "打开位置",
@@ -754,8 +776,6 @@
       }
     }
   },
-  "settingsModelApiKeyPool": "API Key 池",
-  "settingsModelApiKeyPoolDescription": "持续使用健康的 Key；遇到鉴权、额度、限流或临时故障时切换，并跳过冷却中的 Key。",
   "settingsModelApiKeyPoolCount": "{count} 个 Key",
   "@settingsModelApiKeyPoolCount": {
     "placeholders": {
@@ -764,12 +784,10 @@
       }
     }
   },
-  "settingsModelApiKeyPoolEmpty": "Key 池为空，请添加 Key 后再启用。",
   "settingsModelAddApiKey": "添加 Key",
   "settingsModelEditApiKey": "编辑 Key",
   "settingsModelApiKeyName": "Key 名称",
   "settingsModelApiKeyEnabled": "启用这个 Key",
-  "settingsModelPoolAddSingle": "添加当前单 Key",
   "settingsModelPoolPaste": "每行粘贴一个 Key，可批量添加。",
   "settingsModelPoolNoEligible": "请至少启用一个非空且未标记为不可用的 Key。",
   "settingsModelPoolUntested": "未测试",
@@ -781,6 +799,68 @@
   "settingsModelProviderId": "供应商 ID",
   "settingsModelProvidersSection": "LLM 供应商",
   "settingsModelProviderType": "供应商类型",
+  "settingsModelProviderCategorySubscription": "订阅",
+  "settingsModelProviderCategoryPlugin": "来自插件",
+  "settingsModelProviderCategoryPluginEmpty": "安装并启用提供 AI 供应商的插件后，供应商会显示在这里。",
+  "settingsModelProviderCategoryVendor": "供应商",
+  "settingsModelProviderCategoryRelay": "中转",
+  "settingsModelProviderCategoryLocal": "本地",
+  "settingsModelProviderCategoryCustom": "自定义",
+  "settingsModelProviderSearch": "搜索供应商",
+  "settingsModelProviderSearchEmpty": "没有匹配的供应商",
+  "settingsModelProviderAlreadyAdded": "已添加",
+  "settingsModelProviderAlreadyAddedTitle": "{provider} 已添加",
+  "@settingsModelProviderAlreadyAddedTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAddAnotherAccount": "添加另一个账号",
+  "settingsModelProviderAddAnotherAccountHint": "新 Key 会加入「{provider}」的密钥池，和已有账号一起轮换使用。",
+  "@settingsModelProviderAddAnotherAccountHint": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderOpenExisting": "打开已有配置",
+  "settingsModelProviderAddAccountKey": "另一个账号的 API Key",
+  "settingsModelProviderUnavailable": "供应商类型 {provider} 不可用，因为对应的 ToolPkg 未启用。",
+  "@settingsModelProviderUnavailable": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthMethodUnavailable": "已保存的登录方式不再可用。请选择可用的登录方式并保存供应商。",
+  "settingsModelProviderInvalidNumber": "请输入整数。",
+  "settingsModelProviderAuthTitle": "登录 {provider}",
+  "@settingsModelProviderAuthTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthStarting": "正在准备登录…",
+  "settingsModelProviderAuthBrowserStep": "打开授权页面，然后粘贴供应商返回的代码。",
+  "settingsModelProviderAuthDeviceStep": "打开验证页面并输入设备码。Operit 会等待授权完成。",
+  "settingsModelProviderAuthPending": "等待授权…",
+  "settingsModelProviderAuthPasteCode": "授权代码",
+  "settingsModelProviderAuthConfirm": "完成登录",
+  "settingsModelProviderAuthCopyCode": "复制设备码",
+  "settingsModelProviderAuthCodeCopied": "设备码已复制",
+  "settingsModelProviderAuthExpired": "此授权会话已过期。",
+  "settingsModelProviderAuthOpenFailed": "无法打开授权页面。",
+  "settingsModelProviderAuthMethod": "登录方式",
+  "settingsModelProviderAuthSignedIn": "已登录",
+  "settingsModelProviderAuthSignedInAs": "已登录为 {account}",
+  "@settingsModelProviderAuthSignedInAs": {
+    "placeholders": {
+      "account": {}
+    }
+  },
+  "settingsModelProviderAuthSignedOut": "未登录",
+  "settingsModelProviderAuthSignIn": "登录",
+  "settingsModelProviderAuthSignInAgain": "重新登录",
+  "settingsModelProviderAuthSignOut": "退出登录",
+  "settingsModelProviderSaveAndSignIn": "保存并登录",
   "settingsModelProviderTypeOption": "{name}（{original}）",
   "@settingsModelProviderTypeOption": {
     "placeholders": {
@@ -824,6 +904,8 @@
   "settingsModelProviderTypeOllama": "Ollama",
   "settingsModelProviderTypeOpenaiLocal": "OpenAI 本地",
   "settingsModelProviderTypeLocalModel": "本地模型",
+  "settingsModelProviderTypeLocalGateway": "本地网关",
+  "settingsModelLocalGatewayHint": "请在运行 Magpie、CC Switch 等网关的设备上创建此供应商。本地地址指该设备的地址；其他设备会通过 route 请求它。支持 /v1/chat/completions、/v1/responses 和 /v1/messages。网关设备需保持在线并允许远程执行。",
   "localModelsLoadFailed": "本地模型状态加载失败：{error}",
   "@localModelsLoadFailed": {
     "placeholders": {
@@ -970,6 +1052,60 @@
   "settingsModelEditProvider": "编辑供应商",
   "settingsModelAddModel": "添加模型",
   "settingsModelAddModelShort": "添加",
+  "settingsModelAddFromList": "从列表添加",
+  "settingsModelAddManual": "手动添加",
+  "settingsModelSyncModels": "同步全部",
+  "settingsModelSyncingModels": "同步中...",
+  "settingsModelSyncModelsTooltip": "拉取最新模型列表并自动清理已下线的非自定义模型",
+  "settingsModelCustomBadge": "自定义",
+  "settingsModelFreeBadge": "免费",
+  "settingsModelFreePlan": "免费：不消耗套餐积分",
+  "settingsModelCreditRate": "每次请求消耗 {rate}× 积分",
+  "@settingsModelCreditRate": {"placeholders": {"rate": {"type": "String"}}},
+  "settingsModelSyncUpToDate": "模型列表已是最新（共 {total} 个）",
+  "@settingsModelSyncUpToDate": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsModelSyncSummary": "同步完成：新增 {added} 个，移除 {removed} 个，保留 {keptCustom} 个自定义模型",
+  "@settingsModelSyncSummary": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "removed": {
+        "type": "int"
+      },
+      "keptCustom": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsModelSyncSwitchedBinding": "同步完成（+{added}，-{removed}），已下线的绑定模型已自动切换为 {target}",
+  "@settingsModelSyncSwitchedBinding": {
+    "placeholders": {
+      "added": {
+        "type": "int"
+      },
+      "removed": {
+        "type": "int"
+      },
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsModelSyncMissingBinding": "同步完成（移除 {removed} 个），原绑定模型已下线且当前无可用模型，请重新选择或添加",
+  "@settingsModelSyncMissingBinding": {
+    "placeholders": {
+      "removed": {
+        "type": "int"
+      }
+    }
+  },
   "settingsModelAvailableFetchedOnly": "仅拉取到的",
   "settingsModelAvailableIncludeHistory": "包含历史",
   "settingsModelAvailableSourceFetched": "已拉取",
@@ -1248,9 +1384,7 @@
   "runtimeIdentitySwitchTitle": "切换到 {identityName}？",
   "@runtimeIdentitySwitchTitle": {
     "placeholders": {
-      "identityName": {
-        "type": "String"
-      }
+      "identityName": {"type": "String"}
     }
   },
   "runtimeIdentitySwitchDescription": "每个身份拥有独立的聊天、配置、设备空间、配对设备和工作区。切换会结束当前运行实例；应用再次启动时将进入所选身份。",
@@ -1261,7 +1395,9 @@
   "runtimeIdentityDeleteTitle": "删除「{identityName}」？",
   "@runtimeIdentityDeleteTitle": {
     "placeholders": {
-      "identityName": {"type": "String"}
+      "identityName": {
+        "type": "String"
+      }
     }
   },
   "runtimeIdentityDeleteDescription": "该身份将从这台设备的身份列表中移除，本地文件会保留。",
@@ -1337,7 +1473,7 @@
       }
     }
   },
-  "settingsRuntimeSpaceTopologySummary": "{deviceCount} 台设备 · {connectionCount} 条直连",
+  "settingsRuntimeSpaceTopologySummary": "{deviceCount} 台设备 · {connectionCount} 条设备连接",
   "@settingsRuntimeSpaceTopologySummary": {
     "placeholders": {
       "deviceCount": {
@@ -1349,8 +1485,8 @@
     }
   },
   "settingsRuntimeDisconnectConnection": "断开连接",
-  "settingsRuntimeDisconnectConnectionTitle": "断开直连",
-  "settingsRuntimeDisconnectConnectionMessage": "确定要断开与 {deviceName} 的直连吗？配对记录会保留。",
+  "settingsRuntimeDisconnectConnectionTitle": "断开本机连接",
+  "settingsRuntimeDisconnectConnectionMessage": "确定要断开本机与 {deviceName} 的连接吗？配对记录会保留，设备仍可能经其他成员可达。",
   "@settingsRuntimeDisconnectConnectionMessage": {
     "placeholders": {
       "deviceName": {
@@ -1595,8 +1731,28 @@
   "settingsAppearanceUserTextColor": "用户文字",
   "settingsAppearanceAiTextColor": "AI 文字",
   "settingsAppearanceMessageSurface": "全局质感",
-  "settingsAppearanceMessageSurfaceNormal": "普通",
-  "settingsAppearanceMessageSurfaceTransparent": "透明",
+  "settingsAppearanceMessageSurfaceNormal": "常规",
+  "settingsAppearanceSidebarBackground": "侧栏背景",
+  "settingsAppearanceSidebarBackgroundDescription": "为导航侧栏单独设置底色和图片。此处的背景不影响聊天区域。",
+  "settingsAppearanceSidebarBackgroundColor": "侧栏底色",
+  "settingsAppearanceSidebarBackgroundResetColor": "使用主题底色",
+  "settingsAppearanceSidebarBackgroundImage": "侧栏背景图片",
+  "settingsAppearanceSidebarBackgroundImageEnabled": "显示侧栏背景图片",
+  "settingsAppearanceMessageSurfaceCustom": "自定义",
+  "settingsAppearanceSurfaceCustomTitle": "自定义质感",
+  "settingsAppearanceSurfaceCustomDescription": "分别设置各个区域的质感。保存后生效；切回常规会保留这些选择。",
+  "settingsAppearanceSurfaceLiquidGlass": "液态玻璃",
+  "settingsAppearanceSurfaceFrosted": "磨砂",
+  "settingsAppearanceSurfaceSidebar": "导航侧栏",
+  "settingsAppearanceSurfaceSidebarButton": "侧栏按钮与会话条目",
+  "settingsAppearanceSurfaceTopBar": "顶部栏",
+  "settingsAppearanceSurfaceInput": "聊天输入框",
+  "settingsAppearanceSurfaceCursorUser": "Cursor 风格 · 用户消息",
+  "settingsAppearanceSurfaceBubbleUser": "气泡风格 · 用户消息",
+  "settingsAppearanceSurfaceBubbleAi": "气泡风格 · AI 消息",
+  "settingsAppearanceSurfacePanel": "设置与工作区面板",
+  "settingsAppearanceSurfaceCard": "卡片",
+  "settingsAppearanceSurfaceControl": "小控件与工具栏",
   "settingsAppearanceUserBubbleFont": "用户气泡字体",
   "settingsAppearanceAiBubbleFont": "AI 气泡字体",
   "settingsAppearanceAdjustUserBubbleFont": "调整用户气泡字体",
@@ -1664,7 +1820,11 @@
   "settingsAppLanguageDescription": "选择后立即生效，无需重启应用。",
   "settingsAppLanguageSaveError": "无法保存应用语言：{error}",
   "@settingsAppLanguageSaveError": {
-    "placeholders": {"error": {"type": "String"}}
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
   },
   "settingsAppearanceBubblesTab": "消息与气泡",
   "settingsAppearanceInteractionTab": "交互与信息",
@@ -1900,7 +2060,7 @@
   "settingsDataImportRawSnapshot": "恢复完整快照",
   "settingsDataExportRawSnapshotDescription": "将聊天、插件数据、模型设置和本地文件打包为 .opsnapshot 文件。",
   "settingsDataDatabaseBackup": "数据库备份",
-  "settingsDataDatabaseBackupDescription": "每天保存一份数据库文件，保留最近 10 份自动备份。附件和工作区文件单独存放。",
+  "settingsDataDatabaseBackupDescription": "每天自动保存一份数据库文件，也可随时手动备份，保留最近 10 份备份。附件和工作区文件单独存放。",
   "settingsDataBackupScheduled": "每日备份已开启",
   "settingsDataBackupUnavailable": "请选择可用的文件夹以开启每日备份",
   "settingsDataBackupNow": "立即备份",
@@ -2405,11 +2565,16 @@
   "spaceJoinNoDataYet": "批准前，你当前的空间不会改变。关闭窗口后，申请仍会在后台等待。",
   "deviceSpaceAddDevice": "添加设备",
   "deviceSpaceDevices": "设备",
-  "deviceSpaceMemberNotPaired": "空间成员 · 未直连",
+  "deviceSpaceMemberNotPaired": "空间成员 · 未配对",
   "deviceSpaceMemberPaired": "空间成员 · 已配对",
+  "deviceSpaceNotPaired": "未配对",
+  "deviceSpaceMember": "空间成员",
+  "deviceSpaceNonMember": "非本空间成员",
+  "deviceSpaceReachable": "可达",
+  "deviceSpaceUnreachable": "暂不可达",
   "deviceSpacePairedOnly": "已配对",
-  "deviceSpaceDirectLink": "直连",
-  "deviceSpaceRelayHops": "经中继 {hops} 跳",
+  "deviceSpaceDirectLink": "直链",
+  "deviceSpaceRelayHops": "{hops} 跳",
   "@deviceSpaceRelayHops": {
     "placeholders": {
       "hops": {
@@ -2420,13 +2585,13 @@
   "deviceSpaceRelayPath": "路径",
   "deviceSpaceLocalDevice": "本机",
   "deviceSpaceManageDevice": "管理设备",
-  "deviceSpaceConnectDirect": "建立直连",
-  "deviceSpaceConnectDirectHint": "该设备已是本空间成员。与它配对成功即建立直连，无需重新加入空间；配对需要对方显示、由你输入六位确认码。",
-  "deviceSpaceUpdateEndpoint": "更新直连地址",
-  "deviceSpaceUpdateEndpointLabel": "直连地址",
+  "deviceSpaceConnectDirect": "与本机配对",
+  "deviceSpaceConnectDirectHint": "该设备已是本空间成员。配对用于建立它与本机的信任关系，无需重新加入空间；未配对时也可能通过自动连接或其他成员通信。请输入对方显示的六位确认码完成配对。",
+  "deviceSpaceUpdateEndpoint": "更新配对地址",
+  "deviceSpaceUpdateEndpointLabel": "配对地址",
   "deviceSpaceUpdateEndpointHint": "例如 ws://主机:端口/link 或 主机:端口 —— 填对方当前的监听端口",
-  "deviceSpaceUpdateEndpointSaved": "直连地址已更新",
-  "deviceSpaceDirectLinkEstablished": "已建立直连：{device}",
+  "deviceSpaceUpdateEndpointSaved": "配对地址已更新",
+  "deviceSpaceDirectLinkEstablished": "已与本机配对：{device}",
   "@deviceSpaceDirectLinkEstablished": {
     "placeholders": {
       "device": {
@@ -2447,8 +2612,8 @@
       }
     }
   },
-  "devicePickerEmpty": "暂未发现附近设备",
-  "devicePickerHint": "请让两台设备连接同一网络，并在对方设备开启允许被搜索。",
+  "devicePickerEmpty": "暂未发现可连接的设备",
+  "devicePickerHint": "选择局域网或同一中继器中的设备，输入对方显示的配对码即可连接。",
   "devicePickerManual": "通过地址连接",
   "deviceSpaceMyRequests": "我发出的",
   "deviceSpaceMyReviews": "待我审批",
@@ -2613,6 +2778,9 @@
       }
     }
   },
+  "deviceSpaceSyncOtherLinks": "其他设备的同步",
+  "deviceSpaceSyncFailed": "同步失败",
+  "deviceSpaceSyncRawError": "查看原始错误",
   "deviceSpaceSyncChecking": "正在检查数据差异",
   "deviceSpaceSyncRecords": "正在交换数据记录",
   "deviceSpaceSyncRecordProgress": "{completed} / {total} 条 · {percent}%",
@@ -2671,6 +2839,107 @@
     }
   },
   "deviceSpaceSyncBackground": "可以继续使用，同步会在后台完成",
+  "chatFileDownloadTitle": "将聊天文件下载到本机",
+  "chatFileDownloadSubtitle": "首次打开，由你决定是否下载",
+  "chatFileDownloadConfirm": "下载并开启同步",
+  "chatFileDownloadLater": "暂不下载",
+  "chatFileDownloadEstimate": "预计下载",
+  "chatFileDownloadCount": "{count} 个文件 · 附件、对话产出和同步目录",
+  "chatFileDownloadAutoTitle": "下载后，后续变更自动同步",
+  "chatFileDownloadAutoBody": "同一工作区的文件只需下载一份。",
+  "chatFileDownloadMountTitle": "挂载的项目文件保留在来源设备",
+  "chatFileDownloadMountBody": "外部项目目录、依赖及编译产物不会随聊天复制。",
+  "chatFileDownloadEstimateHint": "估算基于当前文件清单，实际下载量可能变化。暂不下载也可查看聊天，重新进入时可再次选择。",
+  "workspaceUnboundProjectHint": "可直接生成文档、图片和小脚本。开发项目请先创建或选择工作区，再挂载本地项目文件夹。",
+  "workspaceMountStorageHint": "同步目录用于文档、图片和小脚本。项目、依赖和编译产物请放在外部挂载文件夹，文件保留在来源设备。",
+  "peerProtocolVersion": "协议 v{version}",
+  "@chatFileDownloadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@peerProtocolVersion": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "deviceSpaceVersionIncompatible": "版本不兼容 · 连接不可用",
+  "peerUnreachable": "无法连接到对方设备。请确认设备在线、地址正确，并检查网络和中继设置。",
+  "peerDisconnected": "与对方设备的连接已中断，请重新连接后重试。",
+  "peerAuthorizationRequired": "尚未获得对方设备的连接授权，请先完成配对并确认双方已加入同一空间。",
+  "peerAccessRevoked": "此设备的连接授权已被撤销或被空间策略停用，请联系空间管理员恢复授权。",
+  "peerPermissionDenied": "当前身份没有执行此操作的权限，请联系空间管理员检查设备身份及所需权限。",
+  "peerPairingChanged": "配对状态在连接过程中发生变化，请刷新设备列表并重新配对。",
+  "peerAlreadyPaired": "此设备已完成配对，请从设备列表建立连接。",
+  "peerPairingExpired": "此次配对已过期或已取消，请重新发起配对并使用新的确认码。",
+  "peerPairingCodeInvalid": "请输入对方设备当前显示的六位数字确认码。",
+  "peerPairingRateLimited": "配对尝试过于频繁，请稍后重新发起配对并使用新的确认码。",
+  "peerPairingVerificationFailed": "配对验证未通过，请核对对方设备当前显示的确认码，必要时重新发起配对。",
+  "peerInvalidConnectionCode": "连接码无效或不完整，请从对方设备重新获取完整连接码。",
+  "peerConnectionCodeVersion": "此连接码使用了不兼容的格式，请更新设备后重新生成连接码。",
+  "peerConnectionCodeSelf": "这是本机的连接码，请使用另一台设备的连接码。",
+  "peerReceiverUnavailable": "当前没有可用的接收地址，请在对方设备开启接收连接，或检查已配置的中继。",
+  "peerRelayUnavailable": "中继当前不可用，请检查中继服务地址、服务状态和访问凭据。",
+  "peerSecurityFailed": "无法完成安全连接验证，请核对设备地址和配对状态，必要时重新配对。",
+  "peerServiceUnavailable": "设备连接服务尚未就绪或已关闭，请重新打开应用后重试。",
+  "peerStreamLimit": "当前连接上的任务过多，请等待部分任务结束后重试。",
+  "peerMessageLimit": "同步数据超出对方支持的消息大小，请确认双方使用兼容版本后重试。",
+  "peerInvalidSyncData": "收到的同步数据不符合当前协议，请更新双方设备；若持续失败，请提供日志排查。",
+  "peerSyncRepairFailed": "同步数据校验或修复失败，请保留原始文件并检查设备存储及同步日志。",
+  "peerSnapshotChanged": "同步期间数据清单发生变化，请重试以获取最新清单。",
+  "peerSyncMigrationRequired": "对方的同步数据格式需要升级，请更新并重新打开对方应用后重试。",
+  "peerSpaceChanged": "设备所属空间或接入入口已变化，请刷新设备列表并重新连接正确的空间。",
+  "peerRouteUnavailable": "当前没有可用的设备路由，请确认目标设备及中继在线后重试。",
+  "peerInvalidTarget": "目标设备标识缺失或无效，请刷新设备列表并重新选择设备。",
+  "peerTargetIsLocal": "所选目标是本机，请选择另一台设备建立连接。",
+  "peerOperationFailed": "设备连接或同步操作异常中止，请重试；若持续失败，请提供日志排查。",
+  "peerProtocolUnavailable": "未提供",
+  "peerErrorUnknown": "设备连接操作失败（{code}），请重试；若持续失败，请提供日志排查。",
+  "peerProtocolEndpointVersions": "{firstDevice}：{firstVersion} · {secondDevice}：{secondVersion}",
+  "@peerErrorUnknown": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@peerProtocolEndpointVersions": {
+    "placeholders": {
+      "firstDevice": {
+        "type": "String"
+      },
+      "firstVersion": {
+        "type": "String"
+      },
+      "secondDevice": {
+        "type": "String"
+      },
+      "secondVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "peerPairingProtocolIncompatible": "配对协议不兼容，请更新双方应用后重新配对。",
+  "peerProtocolMismatch": "设备的同步协议版本不一致，请将设备更新到兼容版本后再同步或切换 Core。",
+  "peerProtocolIdentityMissing": "对方设备未提供同步协议标识，请检查其版本并重新连接。",
+  "peerProtocolVersions": "本机协议：{localVersion} · 对方协议：{remoteVersion}",
+  "deviceSpaceLinkHealthy": "连接正常。",
+  "deviceSpaceLinkOffline": "这条连接当前不可用，设备仍可能经其他连接到达。",
+  "deviceSpaceLinkAnnounced": "此连接由所属设备上报，本机无法直接观测。",
+  "@peerProtocolVersions": {
+    "placeholders": {
+      "localVersion": {
+        "type": "String"
+      },
+      "remoteVersion": {
+        "type": "String"
+      }
+    }
+  },
   "runtimeActivityTitle": "后台任务",
   "runtimeActivitySyncing": "正在同步",
   "runtimeActivitySyncCompleted": "同步完成",
@@ -2698,7 +2967,7 @@
   "peerQrCameraPermission": "需要相机权限才能扫码。请在系统设置中允许相机访问，也可导入图片。",
   "peerQrDevice": "连接设备",
   "peerQrScanAgain": "重新扫码",
-  "peerQrMethodsHint": "发现不到设备？也可以使用连接码。",
+  "peerQrMethodsHint": "也可以扫码连接并加入对方空间。",
   "toolParametersLabel": "参数",
   "toolResultLabel": "执行结果",
   "toolGroupThinkingCount": "{count} 次思考",
@@ -3411,5 +3680,288 @@
   "settingsToolsReadWriteDescription": "AI 可以读写当前工作区，应用内沙盒保持开启。",
   "settingsToolsFullAccessDescription": "AI 可以读写当前工作区，并关闭应用内沙盒。",
   "settingsToolsAuthorizationFailed": "授权失败：{error}",
-  "settingsToolsItemCount": "{count} 项"
+  "settingsToolsItemCount": "{count} 项",
+  "settingsUsageTabAnalytics": "Token 用量与性能",
+  "settingsUsageTabQuotas": "供应商余额与配额",
+  "settingsUsageDeviceScopeAll": "全部 Space 设备",
+  "settingsUsageDeviceScopeLocal": "仅本机",
+  "settingsUsageExportJson": "复制 JSON 报告",
+  "settingsUsageExportCsv": "复制 CSV 表格",
+  "settingsUsageExportCopied": "统计报告已复制到剪贴板",
+  "settingsUsageResetScopeTitle": "重置使用统计",
+  "settingsUsageResetLocalOnly": "仅清空本机产生记录",
+  "settingsUsageResetAllSpace": "清空整个 Space 跨设备记录",
+  "settingsUsageResetScopeWarning": "「仅清空本机」仅移除本机产生的数据并保留其他设备记录；「清空整个 Space」将同步清理所有设备上的历史。",
+  "settingsUsageKpiThroughput": "平均生成速度",
+  "settingsUsageKpiTtftMedian": "首字延迟 P50：{ttft}",
+  "settingsUsageKpiSpeedSamples": "{count} 次流式样本",
+  "settingsUsageKpiReasoning": "思考",
+  "settingsUsageKpiCacheWrite": "缓存写入",
+  "settingsUsageKpiSuccessRate": "{ok} 成功 · {err} 失败/取消",
+  "settingsUsageTimelineSpeedTitle": "输出吞吐速度 (tok/s)",
+  "settingsUsageTimelineSpeedDetail": "流式输出 {speed} tok/s · 首字延迟 {ttft}",
+  "settingsUsageTimelineNoSpeedData": "暂无满足 ≥100ms 的流式测速样本",
+  "settingsUsageAttrModels": "模型明细",
+  "settingsUsageAttrSources": "角色与来源",
+  "settingsUsageAttrDevices": "跨设备归因",
+  "settingsUsageAttrLogs": "请求流水",
+  "settingsUsageColSpeed": "速度",
+  "settingsUsageColTtft": "首字",
+  "settingsUsageColSpend": "估算费用",
+  "settingsUsageColShare": "占比",
+  "settingsUsageDeviceUnknown": "本机 / 历史记录",
+  "settingsUsageLogFilterRecent": "最新",
+  "settingsUsageLogFilterTopTokens": "最高用量",
+  "settingsUsageLogFilterIssues": "失败与取消",
+  "settingsUsageLogFilterReasoning": "含推理过程",
+  "settingsUsageStatusCompleted": "已完成",
+  "settingsUsageStatusCancelled": "已取消",
+  "settingsUsageStatusFailed": "失败",
+  "settingsUsageRequestDetailTitle": "请求遥测详情",
+  "settingsUsageLatencyBreakdown": "等待 {wait} · 输出 {stream}",
+  "settingsQuotaProbeAll": "全部刷新",
+  "settingsQuotaCheckinAll": "全部签到",
+  "settingsQuotaCheckinAllDone": "已为 {count} 个供应商签到",
+  "settingsQuotaRunsOut": "{amount} 将于 {when} 过期",
+  "settingsQuotaLeftAmount": "剩余 {amount}",
+  "settingsQuotaAside": "套餐外积分：用完不会停用账号",
+  "@settingsQuotaRunsOut": {"placeholders": {"amount": {"type": "String"}, "when": {"type": "String"}}},
+  "@settingsQuotaLeftAmount": {"placeholders": {"amount": {"type": "String"}}},
+  "settingsQuotaCheckin": "签到",
+  "settingsQuotaCheckinAuto": "自动签到",
+  "settingsQuotaCheckinNever": "还没有签到",
+  "settingsQuotaCheckinClaimed": "已签到",
+  "settingsQuotaCheckinDone": "今天已签到",
+  "settingsQuotaCheckinIneligible": "该账号无法参与签到",
+  "settingsQuotaCheckinInactive": "当前没有签到活动",
+  "settingsQuotaCheckinCaptcha": "需要验证码，请在官方应用里签到",
+  "settingsQuotaCheckinOwnApp": "只能在官方应用里签到",
+  "settingsQuotaCheckinFailed": "没有拿到结果，稍后会再试",
+  "settingsQuotaCheckinCredit": "+{credit} 积分",
+  "settingsQuotaCheckinStreak": "连续 {count} 天",
+  "settingsQuotaProbeSingle": "刷新余额",
+  "settingsQuotaProbeViaNode": "通过 Space 在线节点代查",
+  "settingsQuotaFilterAll": "全部",
+  "settingsQuotaFilterBalance": "按量余额",
+  "settingsQuotaFilterSubscription": "订阅配额",
+  "settingsQuotaFilterLocal": "本地算力",
+  "settingsQuotaFilterBudget": "预算与控制台",
+  "settingsQuotaRemainingLabel": "可用余额",
+  "settingsQuotaCashLabel": "充值",
+  "settingsQuotaGrantedLabel": "赠金",
+  "settingsQuotaUsedLabel": "已用",
+  "settingsQuotaDailyUsedLabel": "今日",
+  "settingsQuotaMonthlyUsedLabel": "本月",
+  "settingsQuotaKeyPoolCount": "Key 池 ({count})",
+  "settingsQuotaStatusOk": "正常",
+  "settingsQuotaStatusUnauthorized": "认证失败",
+  "settingsQuotaStatusError": "查询失败",
+  "settingsQuotaStatusStale": "未查询",
+  "settingsQuotaStatusUnsupported": "无公开余额接口",
+  "settingsQuotaProbedBy": "由 {device} 查询于 {time}",
+  "settingsQuotaOpenConsole": "官网账单",
+  "settingsQuotaProtocolConfig": "探测协议",
+  "settingsQuotaSetBudget": "月度预算",
+  "settingsQuotaEditBudget": "调整预算",
+  "settingsQuotaBudgetProgress": "本周期已消耗 {spent} / {limit}",
+  "settingsQuotaBudgetExceeded": "已达到预算预警阈值",
+  "settingsQuotaDialogBudgetLimit": "每月费用上限",
+  "settingsQuotaDialogResetDay": "账单重置日 (1-28)",
+  "settingsQuotaDialogAlertPct": "预警百分比 (%)",
+  "settingsQuotaDialogProtocolLabel": "余额探测协议",
+  "settingsQuotaDialogCustomPath": "自定义接口路径 (如 /api/balance)",
+  "settingsQuotaDialogAmountJsonPath": "余额字段 JSON 路径 (如 data.balance)",
+  "settingsQuotaDialogCurrencyJsonPath": "币种字段 JSON 路径（可选）",
+  "settingsQuotaDialogClear": "清除",
+  "settingsQuotaEmptyProviders": "尚未配置任何模型供应商",
+  "settingsQuotaLocalZeroCost": "端侧本地算力 · 零 API 费用",
+  "settingsUsageColStatus": "状态",
+  "settingsUsageColTime": "时间",
+  "settingsUsageModeStream": "流式",
+  "settingsUsageModeNonStream": "非流式",
+  "settingsUsageTopModelsTitle": "模型分布与 Token 构成",
+  "settingsUsageTokenMixLabel": "Token 构成比例",
+  "settingsUsageDirectInputLabel": "直传输入",
+  "settingsUsageNoModelsInRange": "当前时间窗口暂无模型调用",
+  "settingsUsageKpiNoPriceHint": "未匹配模型单价，请检查定价",
+  "settingsUsageKpiStreamHint": "需包含 ≥100ms 流式输出",
+  "settingsUsageHeatmapWeeks": "近 {weeks} 周活跃度",
+  "settingsQuotaSummaryTotalRemaining": "已探测总余额",
+  "settingsQuotaSummaryProviders": "{ready} 项正常 · 共 {total} 个供应商",
+  "settingsQuotaSummaryAlertCount": "{count} 项预警",
+  "settingsUsageHeatmapSubtitle": "最近 {weeks} 周的每日用量",
+  "settingsUsageHeatmapMetricTokens": "Token",
+  "settingsUsageHeatmapMetricRequests": "请求",
+  "settingsUsageHeatmapMetricCost": "费用",
+  "settingsUsageWeekdayMon": "周一",
+  "settingsUsageWeekdayWed": "周三",
+  "settingsUsageWeekdayFri": "周五",
+  "settingsUsageWeekdaySun": "周日",
+  "peerRelayReceiving": "中继器",
+  "peerRelayReceivingHint": "服务鉴权通过后，发现组 token 相同的在线设备会显示在添加设备中。清空地址可关闭。",
+  "peerRelayServer": "中继器地址",
+  "peerRelayRegistrationToken": "服务器鉴权 token",
+  "peerRelayRegistrationTokenHint": "由中继服务部署者提供，用于验证服务使用权限。同一中继器留空可保留已保存的鉴权 token。",
+  "peerRelayDevice": "通过中继器发现",
+  "peerRelayDiscoveryToken": "发现组 token",
+  "peerRelayDiscoveryTokenHint": "自己填写一个值，其他设备填相同值即可互相发现，无需在服务器登记。",
+  "peerRelayDiscoveryTokenInvalid": "请填写发现组 token（1～256 字节）。",
+  "appUpdateDownloadOptions": "下载选项",
+  "appUpdateDownloadSource": "下载来源",
+  "appUpdateSourceAutomatic": "自动选择（推荐）",
+  "appUpdateSourceDirect": "GitHub 直连",
+  "appUpdateSourceHelp": "手动选择后只使用该来源。下载中切换会重新下载。",
+  "appUpdateBrowserDownload": "在浏览器中下载完整安装包",
+  "appUpdateBrowserDirectHelp": "使用 GitHub 直连，在浏览器中下载并手动安装。",
+  "appUpdateBrowserSourceHelp": "使用所选来源，在浏览器中下载并手动安装。",
+  "appUpdateBrowserOpened": "已打开浏览器下载",
+  "appUpdateBrowserOpenedHelp": "请在浏览器中完成下载，然后打开安装包进行安装。应用内下载已停止，浏览器中的进度不会显示在这里。",
+  "appUpdateDownloadInApp": "改用应用内下载",
+  "extensionQuickOpen": "打开详情",
+  "extensionQuickHideFromAi": "对 AI 隐藏",
+  "extensionQuickShowToAi": "让 AI 可见",
+  "extensionQuickUpdate": "更新",
+  "extensionQuickCopyId": "复制 ID",
+  "extensionQuickIdCopied": "已复制 ID",
+  "creatorSignOutDescription": "退出后将无法发布或管理市场内容。已安装的扩展不受影响，随时可以重新登录。",
+  "creatorGithubConnected": "GitHub 已连接",
+  "creatorSignInHeading": "登录 GitHub，开始创作",
+  "creatorSignInDescription": "发布插件、技能和 MCP，跟踪审核进度，接收评论与审核通知。",
+  "creatorSignInGithub": "登录 GitHub",
+  "settingsSectionAdd": "添加",
+  "settingsAppearanceHue": "色相",
+  "settingsAppearanceSaturation": "饱和度",
+  "settingsAppearanceBrightness": "明度",
+  "settingsAppearancePresets": "预设",
+  "settingsModelAddProvider": "添加模型供应商",
+  "settingsModelCurrentMain": "当前主模型",
+  "settingsModelContextLengthValue": "上下文长度: {value}",
+  "settingsModelFollowingMainCount": "{following}/{total} 跟随主模型",
+  "settingsModelAdvancedConfigurations": "更多高级与多模态配置 ({count})",
+  "settingsModelIndependentConfigurations": "{count} 个独立配置",
+  "a2aTaskTitle": "A2A 任务",
+  "a2aTaskMessage": "任务或补充消息",
+  "a2aTaskIdOptional": "任务 ID（新任务可留空）",
+  "a2aContextIdOptional": "上下文 ID（可选）",
+  "a2aQueryTask": "查询任务",
+  "a2aRequestCancel": "请求取消",
+  "a2aHeadersInvalid": "请求头必须是 JSON 字符串映射",
+  "a2aAdd": "添加 A2A",
+  "a2aEdit": "编辑 A2A",
+  "a2aImportDescription": "连接其他 Agent，协作完成任务。连接会作为扩展包统一管理。",
+  "a2aServiceAddress": "服务地址",
+  "a2aJsonConfig": "JSON 配置",
+  "a2aConfig": "A2A 配置",
+  "a2aIdHelp": "字母、数字、点、下划线或短横线；包名为 a2a.ID",
+  "a2aAddressLabel": "服务地址或 Agent Card 地址",
+  "a2aHeadersLabel": "请求头（JSON）",
+  "a2aHeadersHelp": "可填写 Authorization 等认证请求头",
+  "a2aReadCard": "读取 Agent Card",
+  "a2aImportFile": "从配置文件导入",
+  "a2aProcessing": "处理中…",
+  "skillImportTitle": "添加技能",
+  "skillImportDirect": "手写",
+  "skillImportRepository": "仓库链接",
+  "skillImportId": "技能 ID",
+  "skillImportDescription": "描述",
+  "skillImportContent": "内容",
+  "skillImportContentHint": "写下这个技能的使用说明",
+  "skillImportChooseZip": "请选择 ZIP 文件",
+  "skillImportImportedNotLoaded": "技能文件已导入，但未能加载。请刷新扩展列表并查看技能扫描错误。",
+  "skillImportAttachmentCount": "附件 {count}",
+  "skillImportLoadFailed": "技能加载失败：\n{errors}",
+  "skillImportNoneAdded": "未导入新技能：{result}",
+  "chatIntroGreeting": "有什么可以帮你？",
+  "chatIntroSubtitle": "新对话已就绪，随时开始",
+  "chatPreviousVariant": "上一条变体",
+  "chatNextVariant": "下一条变体",
+  "chatScrollToBottom": "回到底部",
+  "chatContextCheckpoint": "上下文检查点",
+  "chatSummaryTimingAndTokens": "{summary} · 用时 {duration}秒 输入{input} 输出{output}",
+  "chatSummaryTiming": "{summary} · 用时 {duration}秒",
+  "chatSummaryTokens": "{summary} · 输入{input} 输出{output}",
+  "spaceGraphRelationships": "设备关系",
+  "spaceGraphTopology": "连接拓扑",
+  "spaceGraphShowTopology": "点击展开拓扑",
+  "spaceGraphShowRelationships": "点击回到关系",
+  "spaceGraphDeviceDetails": "查看设备与连接详情",
+  "spaceGraphRelationshipsHint": "悬停或点击查看设备 · 点击中心展开拓扑",
+  "spaceGraphTopologyHint": "蓝色配对连接 · 青色自动连接 · 虚线状态见连接详情",
+  "spaceGraphPairedConnection": "配对连接",
+  "spaceGraphAutomaticConnection": "空间自动连接",
+  "spaceGraphActiveConnections": "{count} 条本机连接",
+  "spaceGraphEmpty": "空间已就绪，连接另一台设备，让协作从这里开始",
+  "spaceGraphDeviceCount": "{count} 台设备",
+  "spaceGraphCompactRelationshipsHint": "点击查看设备 · 点击中心展开拓扑",
+  "spaceGraphCompactTopologyHint": "蓝色配对 · 青色自动 · 虚线状态见详情",
+  "spaceGraphNoConnections": "尚无连接记录",
+  "spaceGraphProtocolVersion": "协议 v{version}",
+  "spaceGraphOnline": "已连接",
+  "spaceGraphConnecting": "正在建立本机连接",
+  "spaceGraphOffline": "未连接",
+  "spaceGraphVersionMismatch": "版本不兼容 · 连接不可用",
+  "spaceGraphAnnounced": "对端上报",
+  "spaceGraphUnknown": "状态未知",
+  "extensionScopeChoose": "选择存放位置",
+  "extensionScopeDevice": "仅本设备",
+  "extensionScopeDeviceDescription": "内容和配置仅保存在本设备，不同步到其他设备。",
+  "extensionScopeSpace": "设备空间",
+  "extensionScopeSpaceDescription": "内容、配置和启用状态同步到空间中的其他设备。配置中的密钥也会共享。",
+  "chatAttachmentHostError": "无法读取附件 Host 能力：{error}",
+  "chatAttachmentAddError": "添加附件失败：{error}",
+  "chatAttachmentFileError": "无法添加附件 {name}：{error}",
+  "chatCannotRollback": "无法回滚",
+  "chatCannotEditAndResend": "无法编辑并重发",
+  "chatWorkspaceSnapshotOverwritten": "仅支持恢复最近一轮工作区改动；该消息的快照已被后续改动覆盖，请使用 Git 处理文件。",
+  "chatRegenerateBusy": "当前对话正在处理，请结束后再重新生成",
+  "chatInsertSummaryError": "插入总结失败：{error}",
+  "creatorPending": "待审核",
+  "creatorApproved": "已通过",
+  "creatorChangesRequested": "已打回",
+  "creatorRejected": "已拒绝",
+  "creatorWithdrawn": "已移除",
+  "creatorReasonMetadataIncomplete": "元数据不完整",
+  "creatorReasonInstallInvalid": "安装配置无效",
+  "creatorReasonRepositoryUnreachable": "仓库不可访问",
+  "creatorReasonRepositoryInvalid": "仓库内容不合规",
+  "creatorReasonEntryUnusable": "条目不可用",
+  "creatorReasonLowQuality": "质量过低",
+  "creatorReasonAiHallucination": "存在 AI 幻觉问题",
+  "creatorReasonSecurityRisk": "存在安全风险",
+  "creatorReasonDuplicate": "重复投稿",
+  "creatorReasonPolicyViolation": "违反平台规范",
+  "creatorNotListed": "未上架",
+  "creatorPendingListing": "待上架",
+  "creatorPublished": "已发布",
+  "creatorSubmitted": "已提交",
+  "creatorReviewDetails": "审核详情",
+  "creatorRemove": "移除",
+  "creatorPublishVersion": "发布新版本",
+  "creatorSubmitRevision": "修改后提交新版本",
+  "creatorConfirmRemove": "确认移除",
+  "creatorCooldownHoursMinutes": "{hours}小时{minutes}分钟",
+  "creatorCooldownHours": "{hours}小时",
+  "creatorCooldownMinutes": "{minutes}分钟",
+  "creatorUpdatedAt": "{kind} · 更新于 {date}",
+  "creatorRevisionCooldown": "修改版提交仍在冷却中，还需等待 {duration}。",
+  "creatorWithdrawMessage": "「{title}」会从市场下架，其他人无法再找到和安装它。你的发布仓库不会被删除，之后仍可以发布新版本重新上架。",
+  "skillImportZipButton": "选择 ZIP 文件",
+  "extensionDependencyIssues": "前置插件问题",
+  "extensionDependencyIssueTitle": "{pluginName} · {status}",
+  "extensionDependencyMissing": "未安装",
+  "extensionDependencyDisabled": "未启用",
+  "extensionDependencyIncompatible": "版本不兼容",
+  "extensionDependencyUnresolved": "依赖无法解析",
+  "extensionDependencySuspended": "前置插件已暂停",
+  "extensionDependencySuspendedBy": "被其他插件暂停",
+  "extensionDependencyMissingDescription": "未安装这个前置插件。",
+  "extensionDependencyDisabledDescription": "前置插件已安装，但当前未启用。",
+  "extensionDependencyIncompatibleDescription": "前置插件的版本不满足 manifest 声明的范围。",
+  "extensionDependencyUnresolvedDescription": "前置插件存在循环依赖或其依赖无法满足，当前插件已停止加载。",
+  "extensionDependencySuspendedDescription": "前置插件被当前启用的工作环境暂停，停用该工作环境后按原启用设置恢复。",
+  "extensionDependencySuspendedByDescription": "被「{pluginName}」的工作环境暂停，插件数据和原有启用设置保留。",
+  "extensionDependencyMinVersion": "需要 ≥ {version}",
+  "extensionDependencyMaxVersion": "需要 ≤ {version}",
+  "extensionDependencyInstalledVersion": "当前 v{version}",
+  "extensionDependencyDescriptionWithVersions": "{description} {versions}"
 }
